@@ -327,3 +327,88 @@ def test_stats_consistent_origin_review_counts():
     assert proc["n"] == 2
     roast = next(r for r in stats["by_roast"] if r["name"] == "light")
     assert roast["n"] == 2
+
+
+def test_smart_grinder_defaults_and_in_store_fallback():
+    # all three standard grinders are always offered, public view included
+    want = {coffee.ENCORE, coffee.EUREKA, coffee.IN_STORE}
+    assert want <= set(c.get("/admin/api/facets").get_json()["grinders"])
+    assert want <= set(c.get("/api/facets").get_json()["grinders"])
+    assert coffee.is_espresso_method("Double Ristretto") and coffee.is_espresso_method("LUNGO")
+    assert not coffee.is_espresso_method("V60") and not coffee.is_espresso_method(None)
+
+    def recipe(method, coffee_id=None):
+        q = f"/admin/api/last-recipe?method={method}" + (f"&coffee_id={coffee_id}" if coffee_id else "")
+        return c.get(q).get_json()
+
+    # an espresso-like method with no review and no preset defaults to the Eureka at 4
+    r = recipe("Ristretto")
+    assert (r["grinder"], r["grind"], r["source"]) == (coffee.EUREKA, "4", "default")
+    # any other unreviewed method falls back to DEFAULT_GRINDER with no setting
+    r = recipe("Switch")
+    assert (r["grinder"], r["grind"]) == (coffee.DEFAULT_GRINDER, None)
+
+    # a pre-ground gift bag: In Store is kept for that coffee, with no grind setting
+    gift = add_bag(roaster={"name": "Gift Roasters"}, coffee={"name": "Gift Blend"})
+    other = add_bag(roaster={"name": "Everyday Roasters"}, coffee={"name": "House Blend"})
+    c.put(f"/admin/api/bags/{gift['id']}/reviews", json={"method": "Switch", "rating": 6, "grinder": "In Store"})
+    r = recipe("Switch", gift["coffee"]["id"])
+    assert (r["grinder"], r["grind"], r["source"]) == (coffee.IN_STORE, None, "last")
+    # the same method on a different coffee does not inherit In Store (any casing)
+    r = recipe("switch", other["coffee"]["id"])
+    assert (r["grinder"], r["grind"]) == (coffee.DEFAULT_GRINDER, None)
+    assert recipe("Switch")["grinder"] == coffee.DEFAULT_GRINDER  # no coffee given: same fallback
+    # an espresso-like method falls back to the Eureka rather than In Store
+    c.put(f"/admin/api/bags/{gift['id']}/reviews", json={"method": "Lungo", "rating": 6, "grinder": "in store"})
+    assert recipe("Lungo", gift["coffee"]["id"])["grinder"].lower() == "in store"
+    r = recipe("Lungo", other["coffee"]["id"])
+    assert (r["grinder"], r["grind"]) == (coffee.EUREKA, "4")
+    # a configured preset beats the generic default when the In Store row is skipped
+    c.put(f"/admin/api/bags/{gift['id']}/reviews", json={"method": "Pour over", "rating": 6, "grinder": "In Store"})
+    c.put("/admin/api/methods", json={"methods": [{"name": "Pour over", "grinder": coffee.ENCORE, "grind": "18"}]})
+    r = recipe("Pour over", other["coffee"]["id"])
+    assert (r["grinder"], r["grind"]) == (coffee.ENCORE, "18")
+    assert recipe("Pour over", gift["coffee"]["id"])["grinder"] == coffee.IN_STORE
+
+
+def test_shelf_include_finished():
+    a = add_bag(roaster={"name": "Shelf Roasters"}, coffee={"name": "Open Bag"})
+    b = add_bag(roaster={"name": "Shelf Roasters"}, coffee={"name": "Old Bag"})
+    c.put(f"/admin/api/bags/{b['id']}", json={"opened_on": "2026-10-12", "finished_on": "2026-10-30"})
+    c.put(f"/admin/api/bags/{b['id']}/reviews", json={"method": "Drip", "rating": 7})
+    c.put(f"/admin/api/bags/{b['id']}/reviews", json={"method": "V60", "rating": 8})
+
+    # default: unchanged, no finished_bags key
+    plain = c.get("/admin/api/shelf").get_json()
+    assert "finished_bags" not in plain
+    assert a["id"] in [x["id"] for x in plain["bags"]] and b["id"] not in [x["id"] for x in plain["bags"]]
+    # only the exact value 1 turns it on
+    assert "finished_bags" not in c.get("/admin/api/shelf?include_finished=0").get_json()
+
+    both = c.get("/admin/api/shelf?include_finished=1").get_json()
+    assert [x["id"] for x in both["bags"]] == [x["id"] for x in plain["bags"]]
+    fin = {x["id"]: x for x in both["finished_bags"]}
+    assert b["id"] in fin and a["id"] not in fin
+    f = fin[b["id"]]
+    # the fields the brew screen's bag picker reads
+    assert (f["coffee_name"], f["roaster_name"], f["status"]) == ("Old Bag", "Shelf Roasters", "finished")
+    assert sorted(f["methods_done"]) == ["Drip", "V60"] and isinstance(f["photos"], list)
+    assert all(x["finished_on"] for x in both["finished_bags"])
+    assert all(isinstance(x["methods_done"], list) for x in both["bags"])
+
+    # newest finish first, capped at 30
+    for i in range(31):
+        add_bag(roaster={"name": "Bulk Roasters"}, coffee={"name": f"Bulk {i}"},
+                bag={"purchased_on": "2026-09-01", "finished_on": f"2026-11-{i % 28 + 1:02d}"})
+    fb = c.get("/admin/api/shelf?include_finished=1").get_json()["finished_bags"]
+    assert len(fb) == 30
+    days = [x["finished_on"] for x in fb]
+    assert days == sorted(days, reverse=True)
+
+    # finished bags and the shelf stay out of the public API
+    assert c.get("/api/shelf?include_finished=1").status_code == 404
+    pub = c.get(f"/api/bags/{b['id']}").get_json()
+    assert "finished_bags" not in pub
+    assert not {"price", "currency", "notes", "lat", "lng", "added_by", "geo_tried"} & set(pub)
+    assert "finished_bags" not in c.get("/api/feed").get_json()
+    assert c.get("/admin/api/shelf?include_finished=1", headers={"Cf-Ray": "x"}).status_code == 401

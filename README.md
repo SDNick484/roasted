@@ -55,7 +55,7 @@ To jump straight into logging or updating a brew, tap **＋ Brew** (`#/brew`) in
 
 On a bag, you can also tap a method chip (**＋ Drip**, **＋ Cold brew**, **＋ Nitro cold brew**, **＋ French press**, **＋ Pour over**, **＋ Percolator**…). The recipe fields follow the method: cold brew, nitro and French press ask for steep time, the percolator for perk time, espresso for yield and shot time. For a method you've used before, the recipe (grinder, grind, dose, water, temp, time) is pre-filled from the last time you brewed it, using the same coffee's recipe first if there is one. Ratings are 0–10 in halves.
 
-If a bag was ground at the café or shop, choose **In Store** as the grinder—the grind setting is automatically cleared.
+If a bag was ground at the café or shop, choose **In Store** as the grinder—the grind setting is automatically cleared. In Store only carries over to later brews of the same coffee; a different coffee brewed with the same method goes back to that method's preset (or the smart default below) instead of inheriting it.
 
 **Equipment presets** pre-fill each method's first review, with smart grinder defaults (`Eureka Mignon Zero 55mm` @ `4` for espresso, `Baratza Encore (M2 burrs)` for coffee). Edit them under **More → Brew methods**:
 
@@ -66,7 +66,11 @@ If a bag was ground at the café or shop, choose **In Store** as the grinder—t
 | Espresso | Eureka Mignon Zero 55mm | 4 | Breville Infuser | |
 | French press / Pour over / Percolator | Baratza Encore (M2) | | | |
 
+`Baratza Encore (M2 burrs)`, `Eureka Mignon Zero 55mm`, and `In Store` are always offered in the grinder list. Any espresso-like method (the name contains espresso, ristretto, or lungo) with no preset or earlier review defaults to the Eureka at `4`; any other method defaults to `DEFAULT_GRINDER` (the Encore unless you set it otherwise).
+
 After a method's first review, its last review takes over from the preset.
+
+`GET /admin/api/shelf` returns the bags still on the shelf. Add `?include_finished=1` to also get the 30 most recently finished bags as `finished_bags`, which the **＋ Brew** bag picker uses. This is an editor endpoint only; finished bags are not part of the public `/api/*` responses.
 
 Brewing a sealed bag marks it opened. **Finished it** takes the bag off the shelf.
 
