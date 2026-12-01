@@ -92,6 +92,9 @@ CREATE TABLE IF NOT EXISTS methods (
 # Starting equipment per method: pre-fills a method's first review (after that, its last review is used).
 # Editable in the app under More -> Brew methods.
 ENCORE = "Baratza Encore (M2 burrs)"
+EUREKA = "Eureka Mignon Zero 55mm"
+IN_STORE = "In Store"  # ground at the shop or cafe: no grind setting of our own
+STANDARD_GRINDERS = (ENCORE, EUREKA, IN_STORE)
 METHOD_PRESETS = {
     "Drip": {"grinder": ENCORE, "grind": "21", "brewer": "Breville Precision Brewer", "recipe": "Gold Cup mode"},
     "Cold brew": {"grinder": ENCORE, "grind": "37"},
@@ -99,7 +102,7 @@ METHOD_PRESETS = {
     "French press": {"grinder": ENCORE},
     "Pour over": {"grinder": ENCORE},
     "Percolator": {"grinder": ENCORE},
-    "Espresso": {"grinder": "Eureka Mignon Zero 55mm", "grind": "4", "brewer": "Breville Infuser"},
+    "Espresso": {"grinder": EUREKA, "grind": "4", "brewer": "Breville Infuser"},
 }
 DEFAULT_METHODS = ["Drip", "Cold brew", "Nitro cold brew", "French press", "Pour over", "Percolator",
                    "Espresso", "AeroPress", "Moka pot", "V60", "Chemex", "Kalita Wave", "Clever dripper", "Siphon", "Turkish"]
@@ -607,7 +610,7 @@ def facets(private):
         grinders=list(dict.fromkeys([r[0] for r in con.execute(
             "SELECT grinder FROM reviews WHERE grinder IS NOT NULL GROUP BY grinder ORDER BY max(updated_at) DESC")]
             + [r[0] for r in con.execute("SELECT DISTINCT grinder FROM methods WHERE grinder IS NOT NULL")]
-            + [DEFAULT_GRINDER])),
+            + [DEFAULT_GRINDER] + list(STANDARD_GRINDERS))),
         brewers=list(dict.fromkeys([r[0] for r in con.execute(
             "SELECT brewer FROM reviews WHERE brewer IS NOT NULL GROUP BY brewer ORDER BY max(updated_at) DESC")]
             + [r[0] for r in con.execute("SELECT DISTINCT brewer FROM methods WHERE brewer IS NOT NULL")])),
@@ -745,19 +748,33 @@ def features():
                    public_view=PUBLIC_VIEW, default_grinder=DEFAULT_GRINDER, default_currency=DEFAULT_CURRENCY)
 
 
-@app.get("/admin/api/shelf")
-@editor_required
-def shelf():
-    rows = db().execute("""SELECT b.*, c.name AS coffee_name, c.origin, c.process, r.name AS roaster_name,
+def shelf_bags(where, order, limit=None):
+    sql = f"""SELECT b.*, c.name AS coffee_name, c.origin, c.process, r.name AS roaster_name,
               (SELECT group_concat(method, '|') FROM reviews WHERE bag_id=b.id) AS methods_done
             FROM bags b JOIN coffees c ON c.id=b.coffee_id JOIN roasters r ON r.id=c.roaster_id
-            WHERE b.finished_on IS NULL ORDER BY b.opened_on IS NULL, b.roast_date, b.purchased_on""").fetchall()
+            WHERE {where} ORDER BY {order}"""
+    if limit:
+        sql += f" LIMIT {int(limit)}"
+    rows = db().execute(sql).fetchall()
     ph = photos_for([r["id"] for r in rows])
     out = []
     for r in rows:
         d = bag_out(r, True, ph)
         d["methods_done"] = (r["methods_done"] or "").split("|") if r["methods_done"] else []
         out.append(d)
+    return out
+
+
+@app.get("/admin/api/shelf")
+@editor_required
+def shelf():
+    """Bags still on the shelf. With ?include_finished=1, also the 30 most recently finished bags
+    (as `finished_bags`) for the top-level brew screen's bag picker."""
+    out = shelf_bags("b.finished_on IS NULL", "b.opened_on IS NULL, b.roast_date, b.purchased_on")
+    if request.args.get("include_finished") == "1":
+        finished = shelf_bags("b.finished_on IS NOT NULL",
+                              "coalesce(b.finished_on, b.purchased_on, b.created_at) DESC", 30)
+        return jsonify(bags=out, finished_bags=finished)
     return jsonify(bags=out)
 
 
@@ -1338,15 +1355,27 @@ def delete_review(rid):
     return jsonify(ok=True)
 
 
+def is_espresso_method(name):
+    return bool(re.search(r"espresso|ristretto|lungo", name or "", re.I))
+
+
+def default_equipment(method):
+    """Fallback grinder and setting for a method with no review and no usable preset."""
+    if is_espresso_method(method):
+        return {"grinder": EUREKA, "grind": "4"}
+    return {"grinder": DEFAULT_GRINDER, "grind": None}
+
+
 @app.get("/admin/api/last-recipe")
 @editor_required
 def last_recipe():
     """Prefill for a new review: the last time this method was used (same coffee first)."""
     method, coffee_id = request.args.get("method", ""), request.args.get("coffee_id")
-    row = None
+    row, same_coffee = None, False
     if coffee_id:
         row = db().execute("""SELECT v.* FROM reviews v JOIN bags b ON b.id=v.bag_id WHERE v.method=? COLLATE NOCASE
                               AND b.coffee_id=? ORDER BY v.updated_at DESC LIMIT 1""", (method, int(coffee_id))).fetchone()
+        same_coffee = row is not None
     if not row:
         row = db().execute("SELECT * FROM reviews WHERE method=? COLLATE NOCASE ORDER BY updated_at DESC LIMIT 1",
                            (method,)).fetchone()
@@ -1354,12 +1383,21 @@ def last_recipe():
     preset = db().execute("SELECT grinder, grind, brewer, recipe FROM methods WHERE name=? COLLATE NOCASE",
                           (method,)).fetchone()
     out = {k: row[k] for k in keys} if row else {}
+    if row and not same_coffee and (out.get("grinder") or "").strip().lower() == IN_STORE.lower():
+        out["grinder"] = out["grind"] = None  # a one-off pre-ground bag says nothing about this coffee
     if not row and preset:
         out = {k: preset[k] for k in ("grinder", "grind", "brewer", "recipe")}
     elif preset:  # older reviews may lack equipment
-        for k in ("grinder", "brewer"):
-            out[k] = out.get(k) or preset[k]
-    out["grinder"] = out.get("grinder") or DEFAULT_GRINDER
+        if not out.get("grinder"):
+            out["grinder"] = preset["grinder"]
+            out["grind"] = out.get("grind") or preset["grind"]
+        out["brewer"] = out.get("brewer") or preset["brewer"]
+    if not out.get("grinder"):
+        dflt = default_equipment(method)
+        out["grinder"] = dflt["grinder"]
+        out["grind"] = out.get("grind") or dflt["grind"]
+    if out["grinder"].strip().lower() == IN_STORE.lower() and not (row and same_coffee and out.get("grind")):
+        out["grind"] = None
     out["source"] = "last" if row else ("preset" if preset and any(preset) else "default")
     return jsonify(out)
 
