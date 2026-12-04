@@ -26,9 +26,38 @@ pct exec 210 -- sh /root/setup-roasted.sh
 ```
 The script is safe to run again. It replaces the app in `/opt/roasted` but keeps `/var/lib/roasted` (the database and photos) and `/etc/conf.d/roasted`. The service is `roasted` (`rc-service roasted restart`), logging to `/var/log/roasted.log`. `sh setup-roasted.sh --uninstall` removes the app and service and keeps the data.
 
+`GET /healthz` needs no login and answers `{"ok": true, "bags": N, "commit": "<sha>"}`. `commit` is the commit the installer was built from (a clean git checkout), or the deployed release; otherwise it is `null`.
+
 On first install it copies `ANTHROPIC_API_KEY` and `CF_TEAM_DOMAIN` from `/etc/conf.d/cookbooks` when they exist there.
 
 Port **8768**. The others are Dinner Log 8765, wish list 8766 and Cookbooks 8767. To use another port, run `ROASTED_PORT=… sh setup-roasted.sh` the first time.
+
+## Deployed on every merge (optional)
+`deploy/app.toml` is the manifest for [ha-deploy](https://github.com/SDNick484/ha-deploy)'s release mode, which deploys every merge to `main` whose checks passed, and puts the previous release back if the new one does not come up reporting its commit on `/healthz`. It builds each commit as an unprivileged user with `deploy/build.sh` (`app.py`, `static`, and `ops`, with no venv: the app runs on Alpine's gunicorn and Python packages), installs it as `/opt/roasted/releases/<sha>`, and points `/opt/roasted/current` at it. The init script (`deploy/roasted.initd`) runs from `current` when it exists and from `/opt/roasted` otherwise, so a host moves from the installer to release mode without a reinstall. `/var/lib/roasted` and `/etc/conf.d/roasted` are never touched by a deploy, except that the data is snapshotted first and restored if the release has to be rolled back.
+
+On the deploy host, as root, after the installer has been run at some point (it creates the user, the settings, and the service). The project's line in ha-deploy's registry, with your own checkout path:
+```
+roasted name="Roasted" mode=release repo=SDNick484/roasted src=/srv/apps/roasted dest=/opt/roasted service=roasted user=roasted health=http://127.0.0.1:8768/healthz checks="test,release"
+```
+Then, once:
+```sh
+vim /etc/ha-deploy/projects.conf      # the line above
+su -s /bin/sh deploy -c 'ha-deploy check'
+rc-service ha-deploy reload
+su -s /bin/sh deploy -c 'git -C /srv/apps/roasted pull --ff-only'
+su -s /bin/sh deploy -c 'ha-deploy adopt roasted --sha "$(git -C /srv/apps/roasted rev-parse HEAD)"'
+```
+`adopt` builds the first release, replaces `/etc/init.d/roasted` with the tracked script (it saves the old one first), switches, restarts, and checks `/healthz`. From then on every green merge is deployed without the installer.
+
+The nightly backup job (`/etc/periodic/daily/roasted-backup`) runs as root, so it is not part of a release: it is still installed by the installer and is **not** updated by a deploy. After a change to `ops/roasted-backup`, run the installer again. On an adopted host the installer leaves `/opt/roasted`, the init script, and the running service alone, and only adds missing settings and the backup job.
+
+The plain install's files stay in `/opt/roasted` beside `releases` and `current`. Once the app has run from `current` for a while, remove them (everything except those two), and restart to see that nothing needed them:
+```sh
+find /opt/roasted -mindepth 1 -maxdepth 1 ! -name releases ! -name current -exec rm -rf {} +
+rc-service roasted restart
+wget -qO- http://127.0.0.1:8768/healthz
+```
+The CI `release` job (`deploy/rehearse.sh`) runs all of this with the real deployer in an `alpine:3.24` container: the installer, the adoption, a deploy of a second commit, a deploy of a commit that cannot start (which must end with the previous release running again), the cleanup, and the installer once more.
 
 ## Cloudflare (same setup as Cookbooks)
 1. **Tunnel → Public hostname**: `coffee.nickandrade.com` → `http://<CT 210 IP>:8768`, on the same tunnel as the other apps.
