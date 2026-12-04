@@ -412,3 +412,24 @@ def test_shelf_include_finished():
     assert not {"price", "currency", "notes", "lat", "lng", "added_by", "geo_tried"} & set(pub)
     assert "finished_bags" not in c.get("/api/feed").get_json()
     assert c.get("/admin/api/shelf?include_finished=1", headers={"Cf-Ray": "x"}).status_code == 401
+
+
+def test_healthz_commit(tmp_path, monkeypatch):
+    """/healthz reports the first line of COMMIT beside app.py, read on every request."""
+    monkeypatch.setattr(coffee, "APP_DIR", tmp_path)
+    h = c.get("/healthz").get_json()
+    assert h["ok"] is True and isinstance(h["bags"], int)   # the existing keys stay
+    assert "commit" in h and h["commit"] is None            # no COMMIT file
+    a, b = "0123456789abcdef0123456789abcdef01234567", "f" * 40
+    (tmp_path / "COMMIT").write_text(f"{a}\nexample/roasted\n")
+    assert c.get("/healthz").get_json()["commit"] == a
+    (tmp_path / "COMMIT").write_text(f"{b}\nexample/roasted\n")   # a deploy: no restart needed
+    assert c.get("/healthz").get_json()["commit"] == b
+    for bad in ("", "\n", "abc1234\n", a[:39] + "\n", a + "0\n", a.upper() + "\n", "g" * 40 + "\n",
+                f"example/roasted\n{a}\n", "\xff\xfe\n"):
+        (tmp_path / "COMMIT").write_bytes(bad.encode("latin-1"))
+        assert c.get("/healthz").get_json()["commit"] is None, bad
+    # no login, as before: also through Cloudflare without a JWT
+    (tmp_path / "COMMIT").write_text(a + "\n")
+    r = c.get("/healthz", headers={"Cf-Ray": "x"})
+    assert r.status_code == 200 and r.get_json()["commit"] == a

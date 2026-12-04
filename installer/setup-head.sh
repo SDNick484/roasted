@@ -3,6 +3,10 @@
 # Re-runnable: upgrades the app in place; never touches existing data, and only *adds*
 # missing settings to existing config files.
 #
+# On a host where ha-deploy's release mode deploys the app (/opt/roasted/current exists) it leaves
+# the app, the init script, and the running service alone, and only adds missing settings and the
+# nightly backup job.
+#
 #   sh setup-roasted.sh               install / upgrade
 #   ROASTED_PORT=8768 sh setup-roasted.sh
 #   sh setup-roasted.sh --uninstall   remove app + service (keeps /var/lib/roasted and backups)
@@ -26,15 +30,23 @@ if [ "${1:-}" = "--uninstall" ]; then
   exit 0
 fi
 
+# Under ha-deploy's release mode (deploy/app.toml) the code is /opt/roasted/releases/<sha>, with
+# /opt/roasted/current pointing at the running one. This installer then leaves /opt/roasted, the
+# init script, and the running service alone: it only adds missing settings and the backup job.
+RELEASE=0
+if [ -e "$APP_DIR/current" ] || [ -L "$APP_DIR/current" ]; then RELEASE=1; fi
+
 # an existing install keeps its port
 [ -f "$CONF" ] && PORT=$(sed -n 's/^PORT=//p' "$CONF" | head -n1) && PORT=${PORT:-8768}
 
 echo "==> Installing packages"
 apk add --no-cache python3 py3-flask py3-gunicorn py3-pillow py3-jwt py3-cryptography sqlite >/dev/null
 
-[ -x /etc/init.d/roasted ] && rc-service roasted stop >/dev/null 2>&1 || true
-if netstat -ltn 2>/dev/null | awk '{print $4}' | grep -q ":$PORT\$"; then
-  echo "Port $PORT is already in use by something else. Re-run with ROASTED_PORT=<free port>."; exit 1
+if [ "$RELEASE" = 0 ]; then
+  [ -x /etc/init.d/roasted ] && rc-service roasted stop >/dev/null 2>&1 || true
+  if netstat -ltn 2>/dev/null | awk '{print $4}' | grep -q ":$PORT\$"; then
+    echo "Port $PORT is already in use by something else. Re-run with ROASTED_PORT=<free port>."; exit 1
+  fi
 fi
 
 echo "==> Creating user and folders"
@@ -47,13 +59,21 @@ elif ! id -nG "$SVC_USER" | tr ' ' '\n' | grep -qx "$SVC_USER"; then
 fi
 mkdir -p "$APP_DIR" "$DATA_DIR/photos" /var/backups/ct210
 
-echo "==> Unpacking app"
 TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
 sed -n '/^__PAYLOAD_BELOW__$/,$p' "$0" | tail -n +2 | base64 -d | tar xz -C "$TMP"
-rm -rf "$APP_DIR.new" && mv "$TMP/roasted" "$APP_DIR.new"
-rm -rf "$APP_DIR.old"; [ -d "$APP_DIR" ] && mv "$APP_DIR" "$APP_DIR.old"
-mv "$APP_DIR.new" "$APP_DIR"; rm -rf "$APP_DIR.old" "$TMP"
-chown -R root:root "$APP_DIR"
+if [ "$RELEASE" = 1 ]; then
+  echo "==> $APP_DIR/current exists: the app is deployed by ha-deploy, so $APP_DIR is left as it is"
+  PAYLOAD="$TMP/roasted"   # only the backup job is installed from it
+else
+  echo "==> Unpacking app"
+  rm -rf "$APP_DIR.new" && mv "$TMP/roasted" "$APP_DIR.new"
+  rm -rf "$APP_DIR.old"; [ -d "$APP_DIR" ] && mv "$APP_DIR" "$APP_DIR.old"
+  mv "$APP_DIR.new" "$APP_DIR"; rm -rf "$APP_DIR.old"
+  chown -R root:root "$APP_DIR"
+  chmod 755 "$APP_DIR"
+  PAYLOAD="$APP_DIR"
+fi
 chown -R "$SVC_USER:$SVC_USER" "$DATA_DIR"
 chmod 750 "$DATA_DIR"
 
@@ -103,36 +123,24 @@ elif [ -f "$OPS_CONF" ] && ! grep -q '|roasted' "$OPS_CONF"; then
 fi
 
 # ---------------------------------------------------------------- service
-cat > /etc/init.d/roasted <<'EOF'
-#!/sbin/openrc-run
-name="roasted"
-description="Roasted coffee log"
-: ${PORT:=8768}
-: ${DATA_DIR:=/var/lib/roasted}
-export HOME=/var/lib/roasted  # newer gunicorn keeps a small control socket under $HOME
-export PORT DATA_DIR CF_TEAM_DOMAIN CF_AUD ADMIN_EMAILS LAN_EDIT PUBLIC_VIEW ANTHROPIC_API_KEY ANTHROPIC_MODEL DEFAULT_GRINDER DEFAULT_CURRENCY MCP_TOKEN MCP_PUBLIC
-supervisor="supervise-daemon"
-respawn_delay=5
-respawn_max=10
-respawn_period=600
-command="/usr/bin/gunicorn"
-command_args="--preload --workers 2 --threads 4 --timeout 180 --bind 0.0.0.0:${PORT} --chdir /opt/roasted --access-logfile /var/log/roasted.log --error-logfile /var/log/roasted.log app:app"
-command_user="roasted"
-depend() { need net; after firewall; }
-start_pre() { checkpath -f -o roasted /var/log/roasted.log; }
-EOF
-chmod +x /etc/init.d/roasted
+# The tracked init script (deploy/roasted.initd). Under release mode ha-deploy installs it from
+# the release, so it is not replaced here.
+[ "$RELEASE" = 1 ] || install -m 755 "$APP_DIR/deploy/roasted.initd" /etc/init.d/roasted
 
 # ---------------------------------------------------------------- backups
 echo "==> Installing nightly backup"
 mkdir -p /etc/periodic/daily
-install -m 755 "$APP_DIR/ops/roasted-backup" /etc/periodic/daily/roasted-backup
+install -m 755 "$PAYLOAD/ops/roasted-backup" /etc/periodic/daily/roasted-backup
 rc-update add crond default >/dev/null 2>&1 || true
 rc-service crond start >/dev/null 2>&1 || true
 
-echo "==> Starting service"
 rc-update add roasted default >/dev/null 2>&1 || true
-rc-service roasted start
+if [ "$RELEASE" = 1 ]; then
+  echo "==> Not restarting: the service keeps running the release ha-deploy put in $APP_DIR/current"
+else
+  echo "==> Starting service"
+  rc-service roasted start
+fi
 i=0
 until wget -qO- "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; do
   i=$((i+1)); [ $i -gt 25 ] && { echo "Service didn't come up; see /var/log/roasted.log"; tail -n 20 /var/log/roasted.log; exit 1; }
@@ -144,6 +152,7 @@ echo "==> Taking a first backup"
 
 IP=$(ip -4 -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | head -n1)
 echo
+[ "$RELEASE" = 1 ] && echo "Roasted is deployed by ha-deploy ($APP_DIR/current -> $(readlink "$APP_DIR/current")): this run only added missing settings and the backup job. Upgrades come from merges to main."
 echo "Roasted is running:  http://$IP:$PORT/        (editing on the LAN: http://$IP:$PORT/admin)"
 echo "Health: $(wget -qO- http://127.0.0.1:$PORT/healthz)"
 [ -n "${ADDED:-}" ] && echo "New settings added:${ADDED}"
