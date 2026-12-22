@@ -103,7 +103,7 @@ add_setting "$CONF" ANTHROPIC_MODEL claude-sonnet-5-5 "Model used for label read
 add_setting "$CONF" DEFAULT_GRINDER '"Baratza Encore (M2 burrs)"' "Pre-filled grinder on new reviews"
 add_setting "$CONF" DEFAULT_CURRENCY USD "Currency for new bags (change per bag when buying abroad)"
 add_setting "$CONF" MCP_TOKEN "$(head -c 24 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=')" \
-  "Secret for private MCP tools: https://coffee.nickandrade.com/mcp/<MCP_TOKEN>"
+  "Secret for private MCP tools: send it to /mcp as the header Authorization: Bearer <MCP_TOKEN>"
 add_setting "$CONF" MCP_PUBLIC 1 "1 = /mcp without a token serves public read-only tools"
 chmod 640 "$CONF"; chown root:"$SVC_USER" "$CONF"
 
@@ -162,6 +162,6 @@ grep -q '^CF_AUD=$' "$CONF" && echo "  - Set CF_AUD in $CONF after creating the 
 [ "${HC:-}" = manual ] && echo "  - $OPS_CONF already has a custom HEALTH_CHECKS: add  Roasted|http://127.0.0.1:$PORT/healthz|roasted"
 [ -f "$OPS_CONF" ] || echo "  - No $OPS_CONF (Cookbooks' ops jobs): backups still run nightly into /var/backups/ct210"
 echo "  - Tunnel: coffee.nickandrade.com -> http://$IP:$PORT"
-echo "  - Private MCP URL: https://coffee.nickandrade.com/mcp/$(sed -n 's/^MCP_TOKEN=//p' "$CONF")"
+echo "  - Private MCP tools: /mcp on the public hostname, with the header Authorization: Bearer <MCP_TOKEN from $CONF>"
 echo "Config: $CONF   Data: $DATA_DIR   Logs: /var/log/roasted.log, /var/log/ct210-ops.log"
 exit 0

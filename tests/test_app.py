@@ -4,6 +4,8 @@ from pathlib import Path
 
 os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="coffee-test-")
 os.environ.pop("ANTHROPIC_API_KEY", None)
+from werkzeug.test import EnvironBuilder
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import app as coffee  # noqa: E402
 
@@ -99,12 +101,62 @@ def test_label_reading(monkeypatch):
 def test_mcp_private_log_review(monkeypatch):
     monkeypatch.setattr(coffee, "MCP_TOKEN", "secret")
     bag = add_bag(roaster={"name": "Proud Mary"}, coffee={"name": "Hondo"})
-    call = lambda tool, args: c.post("/mcp/secret", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                                                          "params": {"name": tool, "arguments": args}}).get_json()["result"]
+    call = lambda tool, args: c.post("/mcp", headers={"Authorization": "Bearer secret"},
+                                     json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                           "params": {"name": tool, "arguments": args}}).get_json()["result"]
     res = call("log_review", {"bag_id": bag["id"], "method": "aeropress", "rating": 8, "grind": "11"})
     assert res["structuredContent"]["review"]["method"] == "AeroPress"
     assert call("log_review", {"bag_id": 99999, "method": "V60"})["isError"]
     assert c.post("/mcp/wrong", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 404
+
+
+def mcp_post(method, params=None, path="/mcp", **kw):
+    return c.post(path, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}, **kw)
+
+
+def test_mcp_url_token_only_reads(monkeypatch):
+    monkeypatch.setattr(coffee, "MCP_TOKEN", "secret")
+    bag = add_bag(roaster={"name": "Onyx"}, coffee={"name": "Geometry"})
+    names = lambda **kw: {t["name"] for t in mcp_post("tools/list", **kw).get_json()["result"]["tools"]}
+    by_url, by_header = names(path="/mcp/secret"), names(headers={"Authorization": "bearer secret"})
+    assert "on_the_shelf" in by_url and by_header - by_url == {"log_review", "finish_bag"}
+    for tool, args in (("log_review", {"bag_id": bag["id"], "method": "V60"}), ("finish_bag", {"bag_id": bag["id"]})):
+        r = mcp_post("tools/call", {"name": tool, "arguments": args}, path="/mcp/secret").get_json()
+        assert "Authorization: Bearer header" in r["error"]["message"]
+        assert "Unknown tool" in mcp_post("tools/call", {"name": tool, "arguments": args}).get_json()["error"]["message"]
+    full = c.get(f"/admin/api/bags/{bag['id']}").get_json()
+    assert full["reviews"] == [] and not full["finished_on"]
+
+
+def test_mcp_wrong_or_odd_tokens(monkeypatch):
+    for token in ("secret", ""):  # with no MCP_TOKEN set, nothing matches it
+        monkeypatch.setattr(coffee, "MCP_TOKEN", token)
+        for path in ("/mcp/wrong", "/mcp/s%C3%A9cret", "/mcp/a/b"):
+            assert mcp_post("ping", path=path).status_code == 404
+        r = mcp_post("tools/list", headers={"Authorization": "Bearer wrong"}).get_json()
+        assert "on_the_shelf" not in {t["name"] for t in r["result"]["tools"]}
+
+
+def test_mcp_url_token_stays_out_of_the_access_log(monkeypatch):
+    # gunicorn's access log formats RAW_URI, and other loggers PATH_INFO, from this environ after the app returns
+    monkeypatch.setattr(coffee, "MCP_TOKEN", "secret-token")
+    for path in ("/mcp/secret-token", "/mcp/secret-token/", "/mcp/not-the-token"):
+        environ = EnvironBuilder(path=path, method="POST", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).get_environ()
+        environ |= {"RAW_URI": path + "?x=1", "REQUEST_URI": path}
+        status = []
+        b"".join(coffee.app.wsgi_app(environ, lambda st, headers, exc=None: status.append(st)))
+        assert status == ["404 NOT FOUND" if "not" in path else "200 OK"]
+        assert environ["RAW_URI"] == "/mcp/<redacted>?x=1" and environ["REQUEST_URI"] == "/mcp/<redacted>"
+        assert environ["PATH_INFO"] == "/mcp"
+        assert not [k for k, v in environ.items() if isinstance(v, str) and "-token" in v]
+
+
+def test_mcp_errors_say_what_to_change_and_nothing_internal():
+    call = lambda args: mcp_post("tools/call", {"name": "get_coffee", "arguments": args}).get_json()["result"]
+    assert "coffee_id or name is required" in call({})["content"][0]["text"]
+    broken = call({"coffee_id": 10 ** 30})  # sqlite3.OverflowError
+    assert broken["isError"] and broken["content"][0]["text"] == \
+        "Error: get_coffee failed on these arguments. Try other arguments or another tool."
 
 
 def test_method_presets_and_migration():
