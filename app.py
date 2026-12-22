@@ -14,10 +14,10 @@ MCP:     /mcp         public read-only tools;  "Authorization: Bearer <MCP_TOKEN
                       tools, /mcp/<MCP_TOKEN> only the private read-only ones (see mcp_auth())
 
 Environment (see /etc/conf.d/roasted):
-  DATA_DIR, CF_TEAM_DOMAIN, CF_AUD, ADMIN_EMAILS, LAN_EDIT, PUBLIC_VIEW,
+  DATA_DIR, CF_TEAM_DOMAIN, CF_AUD, ADMIN_EMAILS, LAN_EDIT, LAN_HOSTS, ALLOWED_ORIGINS, PUBLIC_VIEW,
   ANTHROPIC_API_KEY, ANTHROPIC_MODEL, DEFAULT_GRINDER, DEFAULT_CURRENCY, MCP_TOKEN, MCP_PUBLIC
 """
-import base64, csv, datetime as dt, difflib, hmac, io, json, os, re, sqlite3, time, unicodedata
+import base64, csv, datetime as dt, difflib, hmac, io, ipaddress, json, os, re, sqlite3, time, unicodedata
 import urllib.error, urllib.parse, urllib.request, uuid
 from functools import wraps
 from pathlib import Path
@@ -33,6 +33,8 @@ CF_TEAM_DOMAIN = os.environ.get("CF_TEAM_DOMAIN", "").strip().rstrip("/")
 CF_AUD = os.environ.get("CF_AUD", "").strip()
 ADMIN_EMAILS = {e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", "").split(",") if e.strip()}
 LAN_EDIT = os.environ.get("LAN_EDIT", "1") == "1"
+LAN_HOSTS = {h.strip().lower() for h in os.environ.get("LAN_HOSTS", "").split(",") if h.strip()} | {"localhost"}
+ALLOWED_ORIGINS = {o.strip().lower().rstrip("/") for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()}
 PUBLIC_VIEW = os.environ.get("PUBLIC_VIEW", "1") == "1"
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "").strip()
 ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5").strip()
@@ -286,6 +288,37 @@ def http_json(url, timeout=8):
 _jwks = None
 
 
+def lan_host_ok():
+    """Is the Host an IP address, or a name from LAN_HOSTS? With any other name, a direct request is not an
+    editor: that name's owner can point it at this server, and a browser would then treat the two as one site."""
+    host = urllib.parse.urlsplit(f"//{request.host}").hostname or ""
+    try:
+        return bool(ipaddress.ip_address(host))
+    except ValueError:
+        return host in LAN_HOSTS
+
+
+def cross_site_reason():
+    """For edits: None if the request came from this site's own pages, or from no browser; else why it's refused.
+    A browser sends Origin with every cross-origin POST, PUT and DELETE, including those that skip CORS preflight."""
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return None
+    origin = request.headers.get("Origin", "").strip().lower().rstrip("/")
+    if not origin:
+        site = request.headers.get("Sec-Fetch-Site", "").lower()
+        return None if site in ("", "same-origin", "none") else f"Edits from another site are refused ({site})"
+    if origin in ALLOWED_ORIGINS:
+        return None
+    scheme, _, netloc = origin.partition("://")
+    hosts, schemes = {request.host.lower()}, {"http", "https"}
+    if request.headers.get("Cf-Ray") or request.headers.get("Cf-Connecting-Ip"):
+        hosts.add(request.headers.get("X-Forwarded-Host", "").lower())
+        schemes = {"https"}  # the public site is only served over HTTPS
+    if netloc and netloc in hosts and scheme in schemes:
+        return None
+    return f"Edits from another site are refused (Origin {origin}). If it's yours, add it to ALLOWED_ORIGINS"
+
+
 def access_identity():
     """Return the editor's email (or 'lan'), or None."""
     token = request.headers.get("Cf-Access-Jwt-Assertion")
@@ -306,7 +339,7 @@ def access_identity():
             return None
         return email or "access-user"
     via_cloudflare = request.headers.get("Cf-Ray") or request.headers.get("Cf-Connecting-Ip")
-    if LAN_EDIT and not via_cloudflare and not token:
+    if LAN_EDIT and not via_cloudflare and not token and lan_host_ok():
         return "lan"
     return None
 
@@ -314,9 +347,12 @@ def access_identity():
 def editor_required(fn):
     @wraps(fn)
     def inner(*a, **kw):
+        refused = cross_site_reason()
+        if refused:
+            return jsonify(error=refused), 403
         who = access_identity()
         if not who:
-            return jsonify(error="Sign in to edit"), 401
+            return jsonify(error="Sign in to edit (on the LAN, use the server's IP address or a LAN_HOSTS name)"), 401
         g.editor = who
         return fn(*a, **kw)
     return inner

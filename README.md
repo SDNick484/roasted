@@ -67,7 +67,9 @@ The CI `release` job (`deploy/rehearse.sh`) runs all of this with the real deplo
    - Copy the **AUD tag**.
 3. Set `CF_AUD` (and `CF_TEAM_DOMAIN` if it wasn't copied) in `/etc/conf.d/roasted`, then run `rc-service roasted restart`.
 
-The app also verifies the Access JWT itself. Requests that don't come through Cloudflare, i.e. directly on the LAN, can edit while `LAN_EDIT=1`.
+The app also verifies the Access JWT itself. Requests that don't come through Cloudflare, i.e. directly on the LAN, can edit while `LAN_EDIT=1` if the address is the server's IP address, `localhost`, or a name listed in `LAN_HOSTS`.
+
+Edits are accepted only from the app's own pages: one sent by a page on another site gets a 403. `ALLOWED_ORIGINS` lists any other origin that may send them, and is normally empty.
 
 If you'd rather keep the whole thing private, set `PUBLIC_VIEW=0`. `/` then redirects to `/admin`, and photos and the public API need a sign-in.
 

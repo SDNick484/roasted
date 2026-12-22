@@ -7,7 +7,7 @@ description="Roasted coffee log"
 : ${PORT:=8768}
 : ${DATA_DIR:=/var/lib/roasted}
 export HOME=/var/lib/roasted  # newer gunicorn keeps a small control socket under $HOME
-export PORT DATA_DIR CF_TEAM_DOMAIN CF_AUD ADMIN_EMAILS LAN_EDIT PUBLIC_VIEW ANTHROPIC_API_KEY ANTHROPIC_MODEL DEFAULT_GRINDER DEFAULT_CURRENCY MCP_TOKEN MCP_PUBLIC
+export PORT DATA_DIR CF_TEAM_DOMAIN CF_AUD ADMIN_EMAILS LAN_EDIT LAN_HOSTS ALLOWED_ORIGINS PUBLIC_VIEW ANTHROPIC_API_KEY ANTHROPIC_MODEL DEFAULT_GRINDER DEFAULT_CURRENCY MCP_TOKEN MCP_PUBLIC
 # Under ha-deploy's release mode the code is the release that /opt/roasted/current points at;
 # after a plain install it is in /opt/roasted itself.
 if [ -e /opt/roasted/current ]; then
