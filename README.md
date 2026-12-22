@@ -119,12 +119,13 @@ Both fill in blanks on the one you keep.
 
 ## MCP (use the log from Claude)
 - `https://coffee.nickandrade.com/mcp` is public and read-only: `search_coffees`, `get_coffee`, `recent_reviews`, `list_roasters` and `coffee_stats`.
-- `https://coffee.nickandrade.com/mcp/<MCP_TOKEN>` (or `Authorization: Bearer <MCP_TOKEN>`) adds:
+- With the header `Authorization: Bearer <MCP_TOKEN>` it adds:
   - `on_the_shelf`
+  - spend and grind stats
   - `log_review`, e.g. *"log a 7.5 for the Kiriga on the AeroPress, grind 11, a bit sour"*
   - `finish_bag`
-  - spend and grind stats
-- The token is generated on install and lives in `/etc/conf.d/roasted`.
+- `/mcp/<MCP_TOKEN>` is for a client that can't send a header. It adds only `on_the_shelf` and the stats: a URL ends up in logs, history and pasted links, so it can't change anything. The app keeps the token out of its own log.
+- The token is generated on install and lives in `/etc/conf.d/roasted`. To replace it, set a new value there, run `rc-service roasted restart`, and update your clients.
 - `/mcp` must stay **outside** the Access app, which only protects `/admin`.
 
 ## Backups and alerts

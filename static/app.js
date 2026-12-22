@@ -962,7 +962,7 @@ async function moreView() {
       <fieldset><legend>Features</legend>
         <div class="row">${ft.label_reading ? icon("check") : icon("off")} Label reading with Claude ${ft.label_reading ? "" : "<span class='hint'>— set ANTHROPIC_API_KEY in /etc/conf.d/roasted</span>"}</div>
         <div class="row">${ft.public_view ? icon("check") + " Public catalog at /" : icon("off") + " Public catalog is off (PUBLIC_VIEW=0)"}</div>
-        <div class="row">${ft.mcp_private ? icon("check") : icon("off")} MCP for Claude: <code>${esc(location.origin)}/mcp/&lt;MCP_TOKEN&gt;</code> <span class="hint">(token in /etc/conf.d/roasted)</span></div>
+        <div class="row">${ft.mcp_private ? icon("check") : icon("off")} MCP for Claude: <code>${esc(location.origin)}/mcp</code> <span class="hint">(private tools need the header <code>Authorization: Bearer &lt;MCP_TOKEN&gt;</code>; the token is in /etc/conf.d/roasted)</span></div>
         <div class="hint">Default grinder: ${esc(ft.default_grinder)} · currency: ${esc(ft.default_currency)}</div></fieldset>
       <div class="actions"><a class="btn" href="/" target="_blank">Open the public view</a></div>
     </div>`;

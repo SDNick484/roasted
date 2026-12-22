@@ -10,7 +10,8 @@ Public:  /            browse coffees, roasters and reviews (no prices, private n
 Editors: /admin       same UI with editing; put this path behind Cloudflare Access
          /admin/api/  full JSON + writes; requires a verified Access JWT
                       (or a direct LAN request when LAN_EDIT=1)
-MCP:     /mcp         public read-only tools;  /mcp/<MCP_TOKEN> adds private tools
+MCP:     /mcp         public read-only tools;  "Authorization: Bearer <MCP_TOKEN>" adds the private and write
+                      tools, /mcp/<MCP_TOKEN> only the private read-only ones (see mcp_auth())
 
 Environment (see /etc/conf.d/roasted):
   DATA_DIR, CF_TEAM_DOMAIN, CF_AUD, ADMIN_EMAILS, LAN_EDIT, PUBLIC_VIEW,
@@ -22,6 +23,7 @@ from functools import wraps
 from pathlib import Path
 
 from flask import Flask, Response, abort, g, jsonify, redirect, request, send_from_directory
+from werkzeug.exceptions import HTTPException
 
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("DATA_DIR", APP_DIR / "data"))
@@ -1685,7 +1687,7 @@ def t_get_coffee(a, private):
         rows = coffee_rows("lower(name) LIKE ?", [f"%{fold(a['name'])}%"], "last_bought DESC", 1)
         cid = rows[0]["id"] if rows else None
     if not cid:
-        raise ValueError("coffee_id or name is required (no match)")
+        raise ToolError("coffee_id or name is required (no match)")
     c = coffee_detail(int(cid), private)
     for b in c["bags"]:
         b.pop("photos", None)
@@ -1746,7 +1748,7 @@ def t_finish_bag(a, private):
     day = iso_date(a.get("date")) or today()
     con = db()
     if not con.execute("SELECT 1 FROM bags WHERE id=?", (bag_id,)).fetchone():
-        raise ValueError("No such bag")
+        raise ToolError("No such bag")
     con.execute("UPDATE bags SET finished_on=?, opened_on=coalesce(opened_on, ?) WHERE id=?", (day, day, bag_id))
     con.commit()
     return {"ok": True, "bag_id": bag_id, "finished_on": day}
@@ -1786,19 +1788,60 @@ TOOLS = [
      {**_S(bag_id={"type": "integer"}, date={"type": "string"}), "required": ["bag_id"]}),
 ]
 WRITE_TOOLS = {"log_review", "finish_bag"}
+MCP_TOKEN_KEY = "roasted.mcp_path_token"
 
 
-def mcp_auth(token):
-    if MCP_TOKEN:
-        supplied = token or ""
-        auth = request.headers.get("Authorization", "")
-        if auth.startswith("Bearer "):
-            supplied = supplied or auth[7:].strip()
-        if supplied and hmac.compare_digest(supplied, MCP_TOKEN):
-            return "private"
+class ToolError(ValueError):
+    """An MCP tool's refusal, written for the model to read. Any other exception's text stays in the log."""
+
+
+class RedactMcpToken:
+    """WSGI wrapper: takes the token out of /mcp/<token> before anything logs the URL.
+
+    The token moves into environ[MCP_TOKEN_KEY], PATH_INFO becomes /mcp, and RAW_URI / REQUEST_URI read
+    /mcp/<redacted>. gunicorn's access log formats the request line from this same environ after the app
+    returns, so the log never has the token."""
+    PREFIX = "/mcp/"
+
+    def __init__(self, wsgi_app):
+        self.wsgi_app = wsgi_app
+
+    def __call__(self, environ, start_response):
+        path = environ.get("PATH_INFO", "")
+        token = path[len(self.PREFIX):].rstrip("/") if path.startswith(self.PREFIX) else ""
         if token:
-            return None
+            environ[MCP_TOKEN_KEY] = token
+            environ["PATH_INFO"] = "/mcp"
+            for k in ("RAW_URI", "REQUEST_URI"):
+                if k in environ:
+                    q = environ[k].partition("?")[2]
+                    environ[k] = "/mcp/<redacted>" + ("?" + q if q else "")
+        try:
+            return self.wsgi_app(environ, start_response)
+        finally:
+            environ.pop(MCP_TOKEN_KEY, None)
+
+
+app.wsgi_app = RedactMcpToken(app.wsgi_app)
+
+
+def mcp_auth(path_token):
+    """'write', 'private', 'public', or None (refused).
+
+    A token in the URL is at most 'private', which only reads: a URL ends up in proxy logs, browser history and
+    pasted links. The write tools need it in an Authorization: Bearer header."""
+    # bytes: compare_digest raises TypeError on a non-ASCII str
+    ok = lambda supplied: bool(MCP_TOKEN) and hmac.compare_digest(supplied.encode(), MCP_TOKEN.encode())  # noqa: E731
+    if path_token:
+        return "private" if ok(path_token) else None
+    auth = request.headers.get("Authorization", "")
+    if auth[:7].lower() == "bearer " and ok(auth[7:].strip()):
+        return "write"
     return "public" if (MCP_PUBLIC and PUBLIC_VIEW) else None
+
+
+def tool_allowed(name, private_only, private, write):
+    return write if name in WRITE_TOOLS else (private or not private_only)
 
 
 def rpc_result(mid, result):
@@ -1809,7 +1852,7 @@ def rpc_error(mid, code, msg):
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": msg}}
 
 
-def handle_rpc(msg, private):
+def handle_rpc(msg, private, write=False):
     if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or "method" not in msg:
         return rpc_error(msg.get("id") if isinstance(msg, dict) else None, -32600, "Invalid request")
     mid, method, params = msg.get("id"), msg["method"], msg.get("params") or {}
@@ -1828,33 +1871,36 @@ def handle_rpc(msg, private):
     if method == "tools/list":
         return rpc_result(mid, {"tools": [
             {"name": n, "description": d, "inputSchema": s, "annotations": {"readOnlyHint": n not in WRITE_TOOLS}}
-            for n, priv_only, _, d, s in TOOLS if private or not priv_only]})
+            for n, priv_only, _, d, s in TOOLS if tool_allowed(n, priv_only, private, write)]})
     if method == "tools/call":
         name, args = params.get("name"), params.get("arguments") or {}
-        tool = next((t for t in TOOLS if t[0] == name and (private or not t[1])), None)
+        tool = next((t for t in TOOLS if t[0] == name and tool_allowed(t[0], t[1], private, write)), None)
         if not tool:
+            if name in WRITE_TOOLS and private:
+                return rpc_error(mid, -32602, f"{name} changes the log, so it needs the token in an "
+                                              "Authorization: Bearer header, not in the URL")
             return rpc_error(mid, -32602, f"Unknown tool: {name}")
         try:
             g.editor = "mcp"
             res = tool[2](args, private)
             return rpc_result(mid, {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False, default=str)}],
                                     "structuredContent": res})
-        except Exception as e:  # noqa: BLE001 — tool errors go back to the model
+        except ToolError as e:
             msg = str(e)
-            if getattr(e, "response", None) is not None:  # abort(make_err(...)) from shared helpers
-                try:
-                    msg = e.response.get_json().get("error", msg)
-                except Exception:  # noqa: BLE001
-                    pass
-            elif getattr(e, "description", None):
-                msg = e.description
-            return rpc_result(mid, {"content": [{"type": "text", "text": f"Error: {msg}"}], "isError": True})
+        except HTTPException as e:  # abort(404), or abort(make_err(...)) from shared helpers
+            msg = e.description
+            if e.response is not None:
+                msg = (e.response.get_json(silent=True) or {}).get("error", msg)
+        except Exception:  # noqa: BLE001 — a bug or a value the tool can't use: SQL and internals stay in the log
+            app.logger.exception("MCP tool %s failed", name)
+            msg = f"{name} failed on these arguments. Try other arguments or another tool."
+        return rpc_result(mid, {"content": [{"type": "text", "text": f"Error: {msg}"}], "isError": True})
     return rpc_error(mid, -32601, f"Method not found: {method}")
 
 
 @app.route("/mcp", methods=["GET", "POST", "DELETE"])
-@app.route("/mcp/<token>", methods=["GET", "POST", "DELETE"])
-def mcp(token=None):
+def mcp():
+    token = request.environ.get(MCP_TOKEN_KEY)  # set by RedactMcpToken from /mcp/<token>
     level = mcp_auth(token)
     if level is None:
         return (jsonify(error="unauthorized"), 404 if token else 401)
@@ -1864,11 +1910,11 @@ def mcp(token=None):
         payload = request.get_json(force=True)
     except Exception:  # noqa: BLE001
         return jsonify(rpc_error(None, -32700, "Parse error")), 400
-    private = level == "private"
+    private, write = level in ("private", "write"), level == "write"
     if isinstance(payload, list):
-        out = [r for r in (handle_rpc(m, private) for m in payload) if r is not None]
+        out = [r for r in (handle_rpc(m, private, write) for m in payload) if r is not None]
         return (jsonify(out), 200) if out else Response(status=202)
-    res = handle_rpc(payload, private)
+    res = handle_rpc(payload, private, write)
     return (jsonify(res), 200) if res is not None else Response(status=202)
 
 
