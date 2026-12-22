@@ -64,49 +64,6 @@ def test_flow():
     assert c.get("/healthz").get_json()["ok"]
 
 
-def test_merge_and_mcp():
-    a = add_bag(roaster={"name": "Heart Roasters"}, coffee={"name": "Kenya Kiriga"})
-    b = add_bag(roaster={"name": "Heart Coffee Roasters", "city": "Portland"}, coffee={"name": "Kenya Kiriga AA"})
-    m = c.get("/admin/api/match?roaster=Heart Coffee&coffee=Kenya Kiriga").get_json()
-    assert m["roaster_match"]
-    r = c.post(f"/admin/api/roasters/{a['roaster']['id']}/merge", json={"into": b['roaster']['id']})
-    assert r.get_json()["ok"]
-    r = c.post(f"/admin/api/coffees/{a['coffee']['id']}/merge", json={"into": b['coffee']['id']})
-    assert c.get(f"/admin/api/coffees/{b['coffee']['id']}").get_json()["bag_count"] == 2
-    rpc = lambda m, p=None, path="/mcp": c.post(path, json={"jsonrpc": "2.0", "id": 1, "method": m, "params": p or {}}).get_json()
-    tools = {t["name"] for t in rpc("tools/list")["result"]["tools"]}
-    assert "search_coffees" in tools and "log_review" not in tools
-    res = rpc("tools/call", {"name": "search_coffees", "arguments": {"query": "kenya"}})
-    assert res["result"]["structuredContent"]["count"] == 1
-
-
-def test_label_reading(monkeypatch):
-    add_bag(roaster={"name": "Sightglass Coffee", "city": "San Francisco"}, coffee={"name": "Owl's Howl"})
-    monkeypatch.setattr(coffee, "ANTHROPIC_API_KEY", "test")
-    monkeypatch.setattr(coffee, "call_claude", lambda imgs, prompt: """Here you go:
-      {"roaster": {"name": "SIGHTGLASS", "city": "San Francisco", "website": "sightglass.coffee"},
-       "coffee": {"name": "Owls Howl Espresso", "origin": ["Ethiopia", "Colombia"], "process": "Washed",
-                  "roaster_notes": "dark chocolate, cherry", "is_blend": true},
-       "bag": {"roast_date": "2026-10-03", "roast_date_printed": "10.03.26", "weight": "12 oz", "price": null},
-       "uncertain": ["roast_date"]}""")
-    up = c.post("/admin/api/uploads", data={"file": (jpeg(), "bag.jpg")}, content_type="multipart/form-data")
-    r = c.post("/admin/api/label", json={"uploads": up.get_json()["uploads"]}).get_json()
-    assert r["fields"]["coffee"]["origin"] == "Ethiopia, Colombia" and r["fields"]["coffee"]["is_blend"] is True
-    assert r["roaster_match"]["name"] == "Sightglass Coffee"
-    assert r["coffee_match"]["name"] == "Owl's Howl"
-
-
-def test_mcp_private_log_review(monkeypatch):
-    monkeypatch.setattr(coffee, "MCP_TOKEN", "secret")
-    bag = add_bag(roaster={"name": "Proud Mary"}, coffee={"name": "Hondo"})
-    call = lambda tool, args: c.post("/mcp/secret", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                                                          "params": {"name": tool, "arguments": args}}).get_json()["result"]
-    res = call("log_review", {"bag_id": bag["id"], "method": "aeropress", "rating": 8, "grind": "11"})
-    assert res["structuredContent"]["review"]["method"] == "AeroPress"
-    assert call("log_review", {"bag_id": 99999, "method": "V60"})["isError"]
-    assert c.post("/mcp/wrong", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 404
-
-
 def edit(host="192.0.2.10:8768", method="put", **headers):
     """An edit's status code, sent as a browser would send it to `host`."""
     headers = {k.replace("_", "-"): v for k, v in headers.items()}
@@ -149,6 +106,49 @@ def test_lan_edits_need_a_known_host(monkeypatch):
         assert c.get("/admin/api/shelf", headers={"Host": host}).status_code == 401
     monkeypatch.setattr(coffee, "LAN_HOSTS", {"roasted.lan"})
     assert edit(host="Roasted.lan:8768") == 404
+
+
+def test_merge_and_mcp():
+    a = add_bag(roaster={"name": "Heart Roasters"}, coffee={"name": "Kenya Kiriga"})
+    b = add_bag(roaster={"name": "Heart Coffee Roasters", "city": "Portland"}, coffee={"name": "Kenya Kiriga AA"})
+    m = c.get("/admin/api/match?roaster=Heart Coffee&coffee=Kenya Kiriga").get_json()
+    assert m["roaster_match"]
+    r = c.post(f"/admin/api/roasters/{a['roaster']['id']}/merge", json={"into": b['roaster']['id']})
+    assert r.get_json()["ok"]
+    r = c.post(f"/admin/api/coffees/{a['coffee']['id']}/merge", json={"into": b['coffee']['id']})
+    assert c.get(f"/admin/api/coffees/{b['coffee']['id']}").get_json()["bag_count"] == 2
+    rpc = lambda m, p=None, path="/mcp": c.post(path, json={"jsonrpc": "2.0", "id": 1, "method": m, "params": p or {}}).get_json()
+    tools = {t["name"] for t in rpc("tools/list")["result"]["tools"]}
+    assert "search_coffees" in tools and "log_review" not in tools
+    res = rpc("tools/call", {"name": "search_coffees", "arguments": {"query": "kenya"}})
+    assert res["result"]["structuredContent"]["count"] == 1
+
+
+def test_label_reading(monkeypatch):
+    add_bag(roaster={"name": "Sightglass Coffee", "city": "San Francisco"}, coffee={"name": "Owl's Howl"})
+    monkeypatch.setattr(coffee, "ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(coffee, "call_claude", lambda imgs, prompt: """Here you go:
+      {"roaster": {"name": "SIGHTGLASS", "city": "San Francisco", "website": "sightglass.coffee"},
+       "coffee": {"name": "Owls Howl Espresso", "origin": ["Ethiopia", "Colombia"], "process": "Washed",
+                  "roaster_notes": "dark chocolate, cherry", "is_blend": true},
+       "bag": {"roast_date": "2026-10-03", "roast_date_printed": "10.03.26", "weight": "12 oz", "price": null},
+       "uncertain": ["roast_date"]}""")
+    up = c.post("/admin/api/uploads", data={"file": (jpeg(), "bag.jpg")}, content_type="multipart/form-data")
+    r = c.post("/admin/api/label", json={"uploads": up.get_json()["uploads"]}).get_json()
+    assert r["fields"]["coffee"]["origin"] == "Ethiopia, Colombia" and r["fields"]["coffee"]["is_blend"] is True
+    assert r["roaster_match"]["name"] == "Sightglass Coffee"
+    assert r["coffee_match"]["name"] == "Owl's Howl"
+
+
+def test_mcp_private_log_review(monkeypatch):
+    monkeypatch.setattr(coffee, "MCP_TOKEN", "secret")
+    bag = add_bag(roaster={"name": "Proud Mary"}, coffee={"name": "Hondo"})
+    call = lambda tool, args: c.post("/mcp/secret", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                                          "params": {"name": tool, "arguments": args}}).get_json()["result"]
+    res = call("log_review", {"bag_id": bag["id"], "method": "aeropress", "rating": 8, "grind": "11"})
+    assert res["structuredContent"]["review"]["method"] == "AeroPress"
+    assert call("log_review", {"bag_id": 99999, "method": "V60"})["isError"]
+    assert c.post("/mcp/wrong", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 404
 
 
 def test_method_presets_and_migration():
