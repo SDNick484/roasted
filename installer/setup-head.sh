@@ -97,6 +97,8 @@ add_setting "$CONF" CF_TEAM_DOMAIN "$(from_cookbooks CF_TEAM_DOMAIN)" "Cloudflar
 add_setting "$CONF" CF_AUD "" "AUD tag of the Roasted Access application (path: admin)"
 add_setting "$CONF" ADMIN_EMAILS "$(from_cookbooks ADMIN_EMAILS)" "Only these emails may edit (comma separated); empty = anyone the Access policy lets in"
 add_setting "$CONF" LAN_EDIT 1 "1 = direct LAN requests (not through Cloudflare) may edit"
+add_setting "$CONF" LAN_HOSTS "" "Host names that may edit on the LAN, comma separated, e.g. roasted.lan; the server's IP address always may"
+add_setting "$CONF" ALLOWED_ORIGINS "" "Other origins allowed to send edits, comma separated, e.g. https://app.example.com; normally empty"
 add_setting "$CONF" PUBLIC_VIEW 1 "1 = anyone can browse coffees/reviews at / (no prices, notes or GPS); 0 = everything behind /admin"
 add_setting "$CONF" ANTHROPIC_API_KEY "$(from_cookbooks ANTHROPIC_API_KEY)" "Claude API key for reading bag labels from photos (console.anthropic.com)"
 add_setting "$CONF" ANTHROPIC_MODEL claude-sonnet-5-5 "Model used for label reading"

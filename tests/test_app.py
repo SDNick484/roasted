@@ -107,6 +107,50 @@ def test_mcp_private_log_review(monkeypatch):
     assert c.post("/mcp/wrong", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 404
 
 
+def edit(host="192.0.2.10:8768", method="put", **headers):
+    """An edit's status code, sent as a browser would send it to `host`."""
+    headers = {k.replace("_", "-"): v for k, v in headers.items()}
+    return getattr(c, method)("/admin/api/bags/999999", json={}, headers={"Host": host, **headers}).status_code
+
+
+def test_edits_come_from_this_site(monkeypatch):
+    allowed = 404  # past the checks: there is no such bag
+    assert edit() == allowed  # not a browser
+    assert edit(Origin="http://192.0.2.10:8768") == allowed
+    assert edit(Sec_Fetch_Site="same-origin") == allowed
+    for method in ("put", "delete"):
+        assert edit(method=method, Origin="https://other.example") == 403
+        assert edit(method=method, Origin="null") == 403
+        assert edit(method=method, Origin="http://192.0.2.10:9999") == 403
+        assert edit(method=method, Sec_Fetch_Site="cross-site") == 403
+    before = c.get("/admin/api/stats").get_json()["totals"]["bags"]
+    r = c.post("/admin/api/bags", data='{"roaster": {"name": "X"}, "coffee": {"name": "Y"}}',
+               headers={"Content-Type": "text/plain", "Origin": "https://other.example"})
+    assert r.status_code == 403 and c.get("/admin/api/stats").get_json()["totals"]["bags"] == before
+    monkeypatch.setattr(coffee, "ALLOWED_ORIGINS", {"https://other.example"})
+    assert edit(Origin="https://other.example") == allowed
+
+
+def test_edits_through_cloudflare(monkeypatch):
+    monkeypatch.setattr(coffee, "access_identity", lambda: "alex@example.com")
+    through = lambda origin, **h: edit(host="app.example.com", Cf_Ray="x", Origin=origin, **h)
+    assert through("https://app.example.com") == 404
+    assert through("http://app.example.com") == through("https://other.example") == 403
+    # a tunnel that rewrites Host passes the public one along
+    assert edit(host="192.0.2.10:8768", Cf_Ray="x", Origin="https://app.example.com",
+                X_Forwarded_Host="app.example.com") == 404
+
+
+def test_lan_edits_need_a_known_host(monkeypatch):
+    for host in ("192.0.2.10:8768", "[2001:db8::1]:8768", "localhost:8768", "127.0.0.1"):
+        assert edit(host=host) == 404
+    for host in ("other.example", "192.0.2.10.other.example", "roasted.lan:8768"):
+        assert edit(host=host, Origin=f"http://{host}") == 401
+        assert c.get("/admin/api/shelf", headers={"Host": host}).status_code == 401
+    monkeypatch.setattr(coffee, "LAN_HOSTS", {"roasted.lan"})
+    assert edit(host="Roasted.lan:8768") == 404
+
+
 def test_method_presets_and_migration():
     p = c.get("/admin/api/last-recipe?method=drip").get_json()
     assert (p["grinder"], p["grind"], p["brewer"], p["recipe"], p["source"]) == \
