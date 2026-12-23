@@ -159,6 +159,7 @@ async function route() {
   const hash = location.hash.replace(/^#\/?/, "");
   const [path, qs] = hash.split("?");
   const p = new URLSearchParams(qs || "");
+  leaveReview(path);  // keeps unsaved review edits as a draft
   renderNav(path);
   window.scrollTo(0, 0);
   let m;
@@ -638,6 +639,7 @@ async function shrink(file, max = 2000) {
 }
 
 /* ---------- review form ---------- */
+/* test:begin review */
 // field labels and placeholders that fit the brew method
 function methodKind(m) {
   const s = (m || "").toLowerCase();
@@ -652,261 +654,412 @@ function methodKind(m) {
   if (/drip|machine|batch/.test(s)) return { l: { water: "Water (g)", time: "Brew time" }, h: { dose: "60", water: "1000", temp: "machine", time: "5:30", recipe: "paper filter, 8-cup setting" } };
   return pour;
 }
+const RECIPE_KEYS = ["dose_g", "water_g", "temp", "brew_time", "grind", "grinder", "brewer", "recipe"];
+const REVIEW_KEYS = ["rating", "brewed_on", "notes", "flavors", ...RECIPE_KEYS];
+const methodId = (m) => String(m ?? "").trim().toLowerCase();
+const sameMethod = (a, b) => methodId(a) === methodId(b);
+const draftKey = (bagId, method) => `${bagId}/${methodId(method)}`;
+const isInStore = (grinder) => methodId(grinder) === "in store";
+const reviewHash = (bagId, method, fromBrew) => {
+  const q = [fromBrew ? `bag=${bagId}` : "", method ? `method=${encodeURIComponent(method)}` : ""].filter(Boolean).join("&");
+  return (fromBrew ? "#/brew" : `#/bag/${bagId}/review`) + (q ? "?" + q : "");
+};
+// What the form shows before the user changes anything: the saved review, or today plus the last recipe.
+function reviewBase(existing, prefill, today) {
+  const text = (o, k) => String((o || {})[k] ?? "");
+  const out = { rating: existing?.rating ?? null, brewed_on: text(existing, "brewed_on") || today, notes: text(existing, "notes"), flavors: text(existing, "flavors") };
+  for (const k of RECIPE_KEYS) out[k] = text(existing || prefill, k);
+  return out;
+}
+// `edits` holds only the fields the user changed, so a prefill (a new base) never overwrites one of them.
+function mergeEdits(base, edits) {
+  const v = { ...base, ...edits };
+  if (isInStore(edits.grinder) && !("grind" in edits)) v.grind = "";
+  return v;
+}
+const hasEdits = (base, edits, rename) => !!rename || Object.keys(edits).some((k) => edits[k] !== base[k]);
+// The request body. rating is null when not rated, which is not the same as 0.
+function reviewPayload(values, method, existing) {
+  return { ...values, method, ...(existing ? { old_method: existing.method } : {}) };
+}
+// What a form for `key` opens with. Drafts live in a Map by draftKey. Returns one of:
+//   { draft }: apply these edits now, because the user asked for them (resume) or they follow a new review to another method
+//   { offer }: an earlier draft, for the user to restore or discard
+//   {}:        nothing kept
+// `trail` says which form the user just switched from: { key, bagId, method, isNew }.
+function openDraft(drafts, { key, bagId, isNew, resume, trail }) {
+  const own = drafts.get(key);
+  const cameNew = !!trail && trail.isNew && trail.bagId === bagId;
+  if (own && resume !== key && !(cameNew && trail.key === key)) return { offer: own };
+  const from = own ? key : cameNew && isNew && drafts.has(trail.key) ? trail.key : null;
+  if (!from) return {};
+  const draft = drafts.get(from);
+  drafts.delete(from);
+  return { draft };
+}
+// The picker's two lists: methods still open on this bag (most used first, then menu order), and its reviews, best first.
+function methodChoices(facets, reviews, draftMethods = []) {
+  const uses = new Map((facets.used_methods || []).map((m) => [methodId(m.name), m.n]));
+  const reviewed = new Set(reviews.map((r) => methodId(r.method)));
+  const open = [...facets.methods, ...draftMethods].filter((m, i, all) => !reviewed.has(methodId(m)) && all.findIndex((x) => sameMethod(x, m)) === i);
+  const score = (r) => r.rating ?? -1;
+  return {
+    fresh: open.sort((a, b) => (uses.get(methodId(b)) || 0) - (uses.get(methodId(a)) || 0)),
+    done: [...reviews].sort((a, b) => score(b) - score(a)),
+  };
+}
+const gramsIn = (v) => { const s = String(v ?? "").trim().replace(",", "."); return s === "" ? null : Number(s); };
+// Same limits as the server, so a typing slip is marked on its own field.
+const gramsFault = (v, label, example) => { const x = gramsIn(v); return x === null || (x >= 0 && x <= 5000) ? "" : `${label} should be a weight in grams, such as ${example}.`; };
+const ratioText = (dose, water) => { const d = gramsIn(dose), w = gramsIn(water); return d > 0 && w > 0 ? `1:${(w / d).toFixed(1)}` : ""; };
+const stepRating = (rating, by) => (rating === null ? 7 : Math.min(10, Math.max(0, rating + by)));
+const recipeBrief = (p) => (!p || p.source !== "last" ? "" : [p.dose_g && p.water_g ? `${n1(p.dose_g)} g to ${n1(p.water_g)} g` : "", p.grind ? `grind ${p.grind}` : ""].filter(Boolean).join(", "));
+const prefillNote = (p, method) => p.source === "last" ? `Recipe filled in from the last time you brewed ${method}.`
+  : p.source === "preset" ? `Equipment filled in from your ${method} preset (More → Brew methods).` : `No earlier ${method} brew to copy from.`;
+const flavorList = (s) => String(s || "").split(",").map((x) => x.trim()).filter(Boolean);
+const toggleFlavor = (s, flavor) => {
+  const cur = flavorList(s), rest = cur.filter((x) => !sameMethod(x, flavor));
+  return (rest.length < cur.length ? rest : [...cur, flavor]).join(", ");
+};
+/* test:end review */
+
+/* Unsaved work. Each open form is `live`; route() calls leaveReview() first, which keeps a changed form's edits in `drafts`
+   (in memory only). `upcoming` tells the next form how to open: { resume, rename, trail, focus }, see openDraft(). */
+const drafts = new Map();
+let live = null, upcoming = {}, reviewSeq = 0;
+const OTHER = "__other";
+const draftToast = (d) => toast(`Unsaved ${d.method} edits kept`, "Restore", () => openReview(d.hash, { resume: d.key }));
+const dropToast = () => { $("#toast").classList.remove("show", "act"); $("#toast button")?.remove(); };  // it no longer applies
+function openReview(hash, how) {
+  upcoming = how;
+  if (location.hash === hash) route(); else location.hash = hash;
+}
+// Changing the method or the bag replaces the history entry, so Back still leaves the form in one step.
+function switchReview(hash, how) { upcoming = how; history.replaceState(null, "", hash); route(); }
+function leaveReview(path) {
+  reviewSeq++;
+  const form = live, parked = upcoming.trail?.isNew ? drafts.get(upcoming.trail.key) : null;
+  live = null;
+  if (!/^brew$|\/review$/.test(path)) {
+    upcoming = {};
+    if (parked) draftToast(parked);
+  }
+  if (!form) return;
+  for (const el of view.children) el.inert = true;  // typing here while the next screen loads would be lost
+  if (form.done || !form.changed()) return;
+  form.kept = form.draft();
+  drafts.set(form.key, form.kept);
+  if (!form.saving && !upcoming.trail?.isNew && upcoming.resume !== form.key) draftToast(form.kept);
+}
+window.addEventListener("beforeunload", (e) => {
+  if (drafts.size || (live && live.changed())) { e.preventDefault(); e.returnValue = ""; }
+});
+
+const reviewSub = (b) => [b.coffee.name, b.roaster.name, b.roast_date ? `roasted ${fmtDay(b.roast_date)}` : ""].filter(Boolean).join(" · ");
+function bagPicker(shelf, b) {
+  if (!shelf) return "";
+  const known = [...shelf.bags, ...shelf.finished_bags].some((x) => x.id === b.id);
+  const here = { id: b.id, coffee_name: b.coffee.name, roaster_name: b.roaster.name, status: b.status };
+  const option = (x) => `<option value="${x.id}" ${x.id === b.id ? "selected" : ""}>${esc(x.coffee_name)}, ${esc(x.roaster_name)} (${esc(x.status)})</option>`;
+  const finished = known ? shelf.finished_bags : [here, ...shelf.finished_bags];  // only the 30 latest finished bags are listed
+  return `<div class="rf-f"><label for="rf-bag">Bag</label><select id="rf-bag" name="bag_id">
+    ${shelf.bags.length ? `<optgroup label="On the shelf">${shelf.bags.map(option).join("")}</optgroup>` : ""}
+    ${finished.length ? `<optgroup label="Finished">${finished.map(option).join("")}</optgroup>` : ""}</select></div>`;
+}
+const wireBagPicker = (method) => {
+  const sel = $("#rf-bag");
+  if (sel) sel.onchange = () => switchReview(reviewHash(+sel.value, method, true), { focus: "bag_id", trail: upcoming.trail });
+};
+
 async function reviewView(bagId, method, fromBrew = false) {
+  const seq = reviewSeq, how = upcoming;
+  upcoming = {};
   let shelf = null;
   if (fromBrew || !bagId) {
     shelf = await api("shelf?include_finished=1");
-    const allBags = [...(shelf.bags || []), ...(shelf.finished_bags || [])];
-    if (!allBags.length) {
+    if (seq !== reviewSeq) return;
+    const first = shelf.bags[0] || shelf.finished_bags[0];
+    if (!first) {
       view.innerHTML = `<div class="empty">No bags in your log yet. <a href="#/add">Add a bag</a> first.</div>`;
       return;
     }
-    bagId = bagId || (shelf.bags[0] || shelf.finished_bags[0]).id;
+    bagId = bagId || first.id;
   }
-  let [b, f, ft] = await Promise.all([api("bags/" + bagId), facets(), features()]);
-  let existing = method ? b.reviews.find((r) => r.method.toLowerCase() === method.toLowerCase()) : null;
-  const r = existing || { method: method || "", brewed_on: todayISO(), rating: null };
-  let prefill = {};
-  if (!existing && method) prefill = await api(`last-recipe?method=${encodeURIComponent(method)}&coffee_id=${b.coffee.id}`);
-  const v = (k) => (existing ? existing[k] : prefill[k]) ?? "";
-  let taken = new Set(b.reviews.map((x) => x.method.toLowerCase()));
-  let methods = [...new Set([...f.methods, ...b.reviews.map((x) => x.method), ...(r.method ? [r.method] : [])])];
+  const [b, f] = await Promise.all([api("bags/" + bagId), facets()]);
+  if (seq !== reviewSeq) return;  // the user has moved on
+  method = (method || "").trim();
+  if (method) reviewForm({ b, f, shelf, fromBrew, method, how, seq });
+  else reviewPicker({ b, f, shelf, fromBrew, how, seq });
+  if (how.focus) $(`[name=${how.focus}]`)?.focus({ preventScroll: true });
+}
 
-  const getSugg = () => [...new Set([...(b.coffee.roaster_notes || "").toLowerCase().split(/\s*[,/;&]\s*|\s+and\s+/).filter(Boolean), ...f.flavors])].slice(0, 30);
-
-  let bagSelectHTML = "";
-  if (fromBrew || !bagId) {
-    const bagOption = (x) => `<option value="${x.id}" ${x.id === bagId ? "selected" : ""}>${esc(x.coffee_name)} — ${esc(x.roaster_name)} (${esc(x.status === "finished" ? "finished" : x.status)})</option>`;
-    const shelfGroup = `<optgroup label="On the shelf">${(shelf.bags || []).map(bagOption).join("")}</optgroup>`;
-    const finBags = shelf.finished_bags || [];
-    const finGroup = finBags.length ? `<optgroup label="Finished">${finBags.map(bagOption).join("")}</optgroup>` : "";
-    bagSelectHTML = `<label class="f"><span>Bag</span><select name="bag_id">${shelfGroup}${finGroup}</select></label>`;
-  }
-
-  const renderMethodOptions = (selectedMethod) => {
-    const cur = (selectedMethod || "").toLowerCase();
-    return `<option value="">Pick one…</option>` +
-      methods.map((m) => {
-        const isReviewed = taken.has(m.toLowerCase());
-        const isSel = m.toLowerCase() === cur;
-        return `<option value="${esc(m)}" ${isSel ? "selected" : ""}>${esc(m)}${isReviewed ? " (reviewed)" : ""}</option>`;
-      }).join("") +
-      `<option value="__new" ${cur === "__new" ? "selected" : ""}>Another method…</option>`;
-  };
-
-  view.innerHTML = `
-    <div class="page-h"><a class="crumb" href="#/bag/${bagId}">← ${esc(b.coffee.name)} · ${esc(b.roaster.name)}</a>
-      <h1>${existing ? "Edit review: " + esc(existing.method) : "Review" + (r.method ? ": " + esc(r.method) : "")}</h1>
-      <div class="small muted" id="roast-info">${b.roast_date ? `Roasted ${fmtDay(b.roast_date)}` : ""}</div></div>
-    <form class="form" id="rf" autocomplete="off">
-      <fieldset><legend>How was it?</legend>
-        ${bagSelectHTML}
-        <label class="f"><span>Brew method</span>
-          <select name="method" required>${renderMethodOptions(r.method)}</select></label>
-        <label class="f ${r.method === "__new" ? "" : "hidden"}" id="newm"><span>New method name</span><input name="new_method" placeholder="e.g. Origami dripper"></label>
-        <div class="f"><span>Rating</span><div class="rating-in"><span id="rv">${rate(r.rating)}</span>
-          <div><input type="range" name="rating" min="0" max="10" step="0.5" value="${r.rating ?? 7}" ${r.rating == null ? 'data-unset="1"' : ""} aria-label="Rating out of 10">
-          <div class="ticks"><span>0</span><span>2</span><span>4</span><span>6</span><span>8</span><span>10</span></div></div></div>
-          <span class="hint ${r.rating == null ? "" : "hidden"}" id="rhint">Not rated yet: tap or slide the bar</span></div>
-        <label class="f"><span>Tasting notes (comma separated)</span><input name="flavors" value="${esc(r.flavors || "")}" placeholder="blueberry, cocoa, jasmine"></label>
-        <div class="chips" id="fl">${getSugg().map((s) => `<button type="button" class="chip" data-f="${esc(s)}">${esc(s)}</button>`).join("")}</div>
-        <label class="f"><span>Notes</span><textarea name="notes" placeholder="What stood out? What would you change next time?">${esc(r.notes || "")}</textarea></label>
-      </fieldset>
-      <fieldset><legend>Recipe</legend>
-        <div class="f2"><label class="f"><span>Grinder</span><input name="grinder" list="grinders" value="${esc(v("grinder") || ft.default_grinder || "")}"></label>
-          <label class="f"><span>Grind setting</span><input name="grind" value="${esc(v("grind"))}" inputmode="decimal" placeholder="e.g. 21"></label></div>
-        <label class="f"><span>Brewer / machine</span><input name="brewer" list="brewers" value="${esc(v("brewer"))}" placeholder="e.g. Breville Precision Brewer"></label>
-        <div class="f3 tight"><label class="f"><span>Coffee (g)</span><input name="dose_g" value="${esc(v("dose_g"))}" inputmode="decimal" data-h="dose"></label>
-          <label class="f"><span data-l="water">Water (g)</span><input name="water_g" value="${esc(v("water_g"))}" inputmode="decimal" data-h="water"></label>
-          <label class="f"><span>Ratio</span><input id="ratio" readonly tabindex="-1"></label></div>
-        <div class="f3"><label class="f"><span>Water temp</span><input name="temp" value="${esc(v("temp"))}" data-h="temp"></label>
-          <label class="f"><span data-l="time">Brew time</span><input name="brew_time" value="${esc(v("brew_time"))}" data-h="time"></label>
-          <label class="f"><span>Brewed on</span><input name="brewed_on" type="date" value="${esc(r.brewed_on || todayISO())}"></label></div>
-        <label class="f"><span>Technique</span><input name="recipe" value="${esc(v("recipe"))}" data-h="recipe"></label>
-        <div class="hint" id="prehint"></div>
-      </fieldset>
-      <datalist id="grinders">${f.grinders.map((x) => `<option value="${esc(x)}">`).join("")}</datalist>
-      <datalist id="brewers">${(f.brewers || []).map((x) => `<option value="${esc(x)}">`).join("")}</datalist>
-      <div class="actions sticky-actions"><button class="primary big" type="submit">Save review</button>
-        <a class="btn" href="#/bag/${bagId}">Cancel</a><button type="button" class="danger ${existing ? "" : "hidden"}" id="del">Delete</button></div>
-    </form>`;
-  const fm = $("#rf");
-  const range = fm.rating;
-  // A tap on the knob where it already sits fires no "input" event, so any touch, click or key on the bar counts as rating it.
-  const rated = () => { delete range.dataset.unset; $("#rv").innerHTML = rate(+range.value); if ($("#rhint")) $("#rhint").classList.add("hidden"); };
-  ["input", "change", "pointerup", "keyup"].forEach((ev) => range.addEventListener(ev, rated));
-  const applyKind = () => {
-    const k = methodKind(fm.method.value === "__new" ? fm.new_method.value : fm.method.value);
-    for (const [key, val] of Object.entries(k.l)) $(`[data-l=${key}]`).textContent = val;
-    for (const [key, val] of Object.entries(k.h)) $(`[data-h=${key}]`).placeholder = val;
-  };
-  const RECIPE_KEYS = ["grinder", "grind", "brewer", "dose_g", "water_g", "temp", "brew_time", "recipe"];
-  RECIPE_KEYS.forEach((k) => fm[k].addEventListener("input", () => { fm[k].dataset.touched = "1"; }));
-
-  const checkInStore = () => {
-    if (fm.grinder.value.trim().toLowerCase() === "in store") {
-      fm.grind.value = "";
-      delete fm.grind.dataset.touched;
-    }
-  };
-  fm.grinder.addEventListener("input", checkInStore);
-  fm.grinder.addEventListener("change", checkInStore);
-  checkInStore();
-
-  const preHint = (p, m) => {
-    $("#prehint").textContent = existing || !p ? "" : p.source === "last" ? `Recipe filled in from the last time you brewed ${m}.`
-      : p.source === "preset" ? `Equipment filled in from your ${m} preset (More → Brew methods).` : "";
-  };
-  preHint(method && prefill, method);
-  const ratio = () => { const d = parseFloat(fm.dose_g.value), w = parseFloat(fm.water_g.value); $("#ratio").value = d && w ? `1:${(w / d).toFixed(1)}` : ""; };
-  fm.dose_g.oninput = fm.water_g.oninput = ratio; ratio();
-
-  const refill = async (targetMethod) => {
-    const m = targetMethod ?? (fm.method.value === "__new" ? fm.new_method.value.trim() : fm.method.value);
-    if (existing || !m || m === "__new") return;
-    const p = await api(`last-recipe?method=${encodeURIComponent(m)}&coffee_id=${b.coffee.id}`);
-    for (const k of RECIPE_KEYS) if (!fm[k].dataset.touched) fm[k].value = p[k] ?? "";
-    checkInStore(); ratio(); preHint(p, m);
-  };
-  const debouncedRefill = debounce((m) => refill(m), 250);
-
-  const syncChips = () => {
-    const curF = new Set(fm.flavors.value.toLowerCase().split(",").map((s) => s.trim()));
-    $$("[data-f]").forEach((x) => x.classList.toggle("on", curF.has(x.dataset.f)));
-  };
-  const wireChips = () => {
-    $$("[data-f]").forEach((x) => x.onclick = () => {
-      const cur = fm.flavors.value.split(",").map((s) => s.trim()).filter(Boolean);
-      const i = cur.findIndex((s) => s.toLowerCase() === x.dataset.f);
-      if (i >= 0) cur.splice(i, 1); else cur.push(x.dataset.f);
-      fm.flavors.value = cur.join(", "); x.classList.toggle("on", i < 0);
-    });
-    syncChips();
-  };
-  wireChips();
-
-  const updateMethodOptions = (selectedVal) => {
-    taken = new Set(b.reviews.map((x) => x.method.toLowerCase()));
-    methods = [...new Set([...f.methods, ...b.reviews.map((x) => x.method), ...(selectedVal && selectedVal !== "__new" ? [selectedVal] : [])])];
-    fm.method.innerHTML = renderMethodOptions(selectedVal);
-  };
-
-  const onMethodOrBagChange = async (bagChanged) => {
-    if (bagChanged) {
-      const newBagId = +fm.bag_id.value;
-      if (newBagId !== bagId) {
-        bagId = newBagId;
-        b = await api("bags/" + bagId);
-        const crumb = $(".crumb");
-        if (crumb) {
-          crumb.href = `#/bag/${bagId}`;
-          crumb.textContent = `← ${b.coffee.name} · ${b.roaster.name}`;
-        }
-        const roastInfo = $("#roast-info");
-        if (roastInfo) roastInfo.textContent = b.roast_date ? `Roasted ${fmtDay(b.roast_date)}` : "";
-        const cancelBtn = $(".actions a.btn");
-        if (cancelBtn) cancelBtn.href = `#/bag/${bagId}`;
-        const sugg = getSugg();
-        $("#fl").innerHTML = sugg.map((s) => `<button type="button" class="chip" data-f="${esc(s)}">${esc(s)}</button>`).join("");
-        wireChips();
-        updateMethodOptions(fm.method.value);
-      }
-    }
-    $("#newm").classList.toggle("hidden", fm.method.value !== "__new");
-    applyKind();
-
-    const m = fm.method.value === "__new" ? fm.new_method.value.trim() : fm.method.value;
-    const found = (m && m !== "__new") ? b.reviews.find((rv) => rv.method.toLowerCase() === m.toLowerCase()) : null;
-
-    if (found) {
-      existing = found;
-      if (existing.rating != null) {
-        range.value = existing.rating;
-        delete range.dataset.unset;
-        $("#rv").innerHTML = rate(existing.rating);
-        if ($("#rhint")) $("#rhint").classList.add("hidden");
-      } else {
-        range.value = 7;
-        range.dataset.unset = "1";
-        $("#rv").innerHTML = rate(null);
-        if ($("#rhint")) {
-          $("#rhint").classList.remove("hidden");
-          $("#rhint").textContent = "Not rated yet: tap or slide the bar";
-        }
-      }
-      fm.flavors.value = existing.flavors || "";
-      syncChips();
-      fm.notes.value = existing.notes || "";
-      fm.brewed_on.value = existing.brewed_on || todayISO();
-      for (const k of RECIPE_KEYS) {
-        fm[k].value = existing[k] ?? "";
-        delete fm[k].dataset.touched;
-      }
-      checkInStore();
-      ratio();
-      $("h1").textContent = `Edit review: ${existing.method}`;
-      if ($("#del")) $("#del").classList.remove("hidden");
-      $("#prehint").textContent = "";
-    } else {
-      const hadExisting = existing != null;
-      existing = null;
-      if ($("#del")) $("#del").classList.add("hidden");
-      $("h1").textContent = `Review${m && m !== "__new" ? ": " + m : ""}`;
-      if (hadExisting || bagChanged) {
-        range.value = 7;
-        range.dataset.unset = "1";
-        $("#rv").innerHTML = rate(null);
-        if ($("#rhint")) {
-          $("#rhint").classList.remove("hidden");
-          $("#rhint").textContent = "Not rated yet: tap or slide the bar";
-        }
-        fm.flavors.value = "";
-        syncChips();
-        fm.notes.value = "";
-        fm.brewed_on.value = todayISO();
-      }
-      for (const k of RECIPE_KEYS) {
-        delete fm[k].dataset.touched;
-      }
-      await refill();
-    }
-  };
-
-  fm.method.onchange = () => onMethodOrBagChange(false);
-  if (fm.bag_id) fm.bag_id.onchange = () => onMethodOrBagChange(true);
-  fm.new_method.oninput = () => { applyKind(); debouncedRefill(fm.new_method.value); };
-  applyKind();
-  fm.onsubmit = async (e) => {
+function reviewPicker({ b, f, shelf, fromBrew, how, seq }) {
+  if (how.trail) upcoming = { trail: how.trail };  // the method picked here is still a switch from that form
+  const kept = [...drafts.values()].filter((d) => d.bagId === b.id);
+  const { fresh, done } = methodChoices(f, b.reviews, kept.map((d) => d.method));
+  const row = (m, small, end = "") => `<li><a href="${esc(reviewHash(b.id, m, fromBrew))}"><span><strong>${esc(m)}</strong><small>${small}</small>
+    ${drafts.has(draftKey(b.id, m)) ? `<small class="rf-kept">Unsaved edits</small>` : ""}</span>${end}</a></li>`;
+  const score = (r) => (isRated(r) ? `<span class="rf-score ${r.rating >= 9 ? "gold" : ""}">${n1(r.rating)}</span>` : `<span class="rf-score none"><span aria-hidden="true">–</span><span class="sr">not rated</span></span>`);
+  view.innerHTML = `${backLink(`#/bag/${b.id}`, "Back to bag")}${pageHead("Add a brew", reviewSub(b))}
+    <div class="panel bleed rf-pick">
+      ${bagPicker(shelf, b)}
+      ${fresh.length ? `<section><h2>How did you brew it?</h2><p class="hint">Your last recipe for the method is filled in for you.</p>
+        <ul id="rf-fresh">${fresh.map((m) => row(m, "")).join("")}</ul></section>` : ""}
+      ${done.length ? `<section><h2>Already reviewed on this bag</h2><p class="hint">Opens the review so you can revise it.</p>
+        <ul>${done.map((r) => row(r.method, esc(fmtDay(r.brewed_on)), score(r))).join("")}</ul></section>` : ""}
+      <form id="rf-other" autocomplete="off" novalidate><label for="rf-name">Another method</label>
+        <div><input id="rf-name" name="new_method" placeholder="e.g. Origami dripper" aria-describedby="rf-name-err"><button type="submit">Continue</button></div>
+        <p class="err" id="rf-name-err" role="alert"></p></form>
+    </div>`;
+  wireBagPicker("");
+  const other = $("#rf-other");
+  other.onsubmit = (e) => {
     e.preventDefault();
-    const d = Object.fromEntries(new FormData(fm));
-    if (d.method === "__new") d.method = d.new_method;
-    delete d.new_method;
-    if (!d.method) return toast("Pick a brew method");
-    if (range.dataset.unset) {
-      if (!fm.dataset.noRatingOk) {  // first Save without a rating: say so once; a second Save goes through
-        fm.dataset.noRatingOk = "1";
-        if ($("#rhint")) {
-          $("#rhint").classList.remove("hidden");
-          $("#rhint").textContent = "No rating yet. Tap the bar to rate, or tap Save again to save without one.";
-        }
-        toast("No rating yet. Tap Save again to save without one.");
-        $("#rv").scrollIntoView({ block: "center", behavior: "smooth" });
-        return;
-      }
-      d.rating = null;
-    }
-    if (existing) d.old_method = existing.method;
-    try {
-      const res = await api(`bags/${bagId}/reviews`, { method: "PUT", body: d });
-      S.facets = null;
-      toast(res.created ? "Review saved" : "Review updated");
-      location.hash = `#/bag/${bagId}`;
-    } catch (err) { toast(err.message); }
+    const name = other.new_method.value.trim();
+    if (!name) { $("#rf-name-err").textContent = "Type a name for the method."; other.new_method.setAttribute("aria-invalid", "true"); other.new_method.focus(); return; }
+    location.hash = reviewHash(b.id, [...done.map((r) => r.method), ...fresh].find((m) => sameMethod(m, name)) || name, fromBrew);
   };
-  $("#del") && ($("#del").onclick = async () => {
-    if (!existing || !confirm(`Delete the ${existing.method} review?`)) return;
-    await api("reviews/" + existing.id, { method: "DELETE" }); S.facets = null; location.hash = `#/bag/${bagId}`;
+  fresh.forEach(async (m, i) => {
+    const p = await api(`last-recipe?method=${encodeURIComponent(m)}&coffee_id=${b.coffee.id}`).catch(() => null);
+    const brief = recipeBrief(p);
+    if (seq === reviewSeq && brief) $$("#rf-fresh small:not(.rf-kept)")[i].textContent = `Last: ${brief}`;
   });
+}
+
+function reviewForm({ b, f, shelf, fromBrew, method, how, seq }) {
+  const review = (m) => b.reviews.find((r) => sameMethod(r.method, m));
+  const existing = review(method) || null;
+  const name = existing ? existing.method : f.methods.find((m) => sameMethod(m, method)) || method;
+  const key = draftKey(b.id, name), hash = reviewHash(b.id, name, fromBrew), bagHash = `#/bag/${b.id}`;
+  let { draft, offer } = openDraft(drafts, { key, bagId: b.id, isNew: !existing, resume: how.resume, trail: how.trail });
+  const parked = how.trail?.isNew && how.trail.key !== key ? drafts.get(how.trail.key) : null;
+  if (draft || offer) dropToast();  // the form itself deals with that draft now
+  if (parked) draftToast(parked);  // it could not come along, so it stays a draft
+  let base = reviewBase(existing, null, todayISO());
+  let rating = base.rating;
+  const usableName = (m) => (existing && m && !sameMethod(m, name) && !review(m) ? m : null);
+  let rename = usableName(how.rename) || usableName(draft?.rename);  // a new method name for this review, until it is saved
+  const wrong = !existing && how.trail && !how.trail.isNew && how.trail.bagId === b.id ? review(how.trail.method) : null;
+  const others = b.reviews.filter((r) => r !== existing);
+  const flavors = [...new Set([...(b.coffee.roaster_notes || "").toLowerCase().split(/\s*[,/;&]\s*|\s+and\s+/).map((s) => s.trim()).filter(Boolean), ...f.flavors])].slice(0, 24);
+  const field = (k, label, attrs = "") => `<div class="rf-f"><label for="rf-${k}">${label}</label><input id="rf-${k}" name="${k}" ${attrs}></div>`;
+  const options = (list) => list.map((x) => `<option value="${esc(x)}">`).join("");
+
+  view.innerHTML = `${backLink(bagHash, "Back to bag")}${pageHead(`${existing ? "Edit" : "New"} ${name} review`, reviewSub(b))}
+    ${offer ? `<div class="note rf-offer" id="rf-offer" role="group" aria-label="Unsaved edits"><p>You have unsaved edits to this review from earlier.</p>
+      <button type="button" class="primary" id="rf-restore">Restore edits</button><button type="button" id="rf-discard">Discard edits</button></div>` : ""}
+    <form class="panel bleed rf" id="rf" autocomplete="off" novalidate><div class="rf-cols" id="rf-cols">
+      <section aria-label="How it went">
+        ${bagPicker(shelf, b)}
+        <div class="rf-two"><div class="rf-f"><label for="rf-method">Method</label><select id="rf-method" name="method"></select></div>
+          ${field("brewed_on", "Brewed on", 'type="date"')}</div>
+        <p class="hint rf-ren" id="rf-rename" hidden></p>
+        <div role="group" aria-labelledby="rf-rl"><div class="rf-lab" id="rf-rl">Rating</div>
+          <div class="rf-rate"><output id="rf-out" for="rf-rating"></output><button type="button" id="rf-clear">Clear rating</button>
+            <button type="button" class="rf-sq" data-step="-0.5" aria-label="Lower by half a point"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+            <button type="button" class="rf-sq" data-step="0.5" aria-label="Raise by half a point">${icon("plus")}</button></div>
+          <div class="sc rf-track" id="rf-track"><input type="range" id="rf-rating" name="rating" min="0" max="10" step="0.5" aria-label="Rating, 0 to 10"><span class="mk" aria-hidden="true"><b></b></span></div>
+          ${scaleAxis()}${others.length ? `<div class="rf-others">${scale(others, { label: "Other brews of this bag" })}</div>` : ""}
+          <p class="hint" id="rf-unrated" role="status"></p></div>
+        <div class="rf-f"><label for="rf-notes">Notes, and what to change next time</label><textarea id="rf-notes" name="notes" rows="3"></textarea></div>
+        <div class="rf-f"><label for="rf-flavors">Tasting notes</label><input id="rf-flavors" name="flavors" placeholder="Separate with commas">
+          <div class="chips" id="rf-picks" role="group" aria-label="Quick picks">${flavors.map((s) => `<button type="button" class="chip">${esc(s)}</button>`).join("")}</div></div>
+      </section>
+      <section aria-labelledby="rf-rh"><div><h2 id="rf-rh">Recipe</h2><p class="hint" id="rf-prefill" role="status"></p></div>
+        <div><div class="rf-three">${field("dose_g", "Coffee in (g)", 'inputmode="decimal" aria-describedby="rf-dose_g-err"')}${field("water_g", "Water (g)", 'inputmode="decimal" aria-describedby="rf-water_g-err"')}
+          <div class="rf-f"><span class="rf-lab">Ratio</span><output id="rf-ratio" for="rf-dose_g rf-water_g"></output></div></div>
+          <p class="err" id="rf-dose_g-err"></p><p class="err" id="rf-water_g-err"></p></div>
+        <div class="rf-two">${field("temp", "Temperature")}${field("brew_time", "Brew time")}</div>
+        <div class="rf-two">${field("grind", "Grind setting", 'placeholder="e.g. 21"')}${field("grinder", "Grinder", 'list="rf-grinders"')}</div>
+        ${field("brewer", "Brewer", 'list="rf-brewers" placeholder="e.g. Breville Precision Brewer"')}
+        <div class="rf-f"><label for="rf-recipe">Technique</label><textarea id="rf-recipe" name="recipe" rows="3"></textarea></div>
+        <datalist id="rf-grinders">${options(f.grinders)}</datalist><datalist id="rf-brewers">${options(f.brewers || [])}</datalist>
+      </section></div>
+      <div class="sticky-actions rf-bar"><p class="err" id="rf-err" role="alert"></p><div id="rf-bar"></div></div>
+    </form>`;
+  const fm = $("#rf"), track = $("#rf-track"), cols = $("#rf-cols"), barBox = $("#rf-bar");
+  const edits = () => Object.fromEntries(REVIEW_KEYS.filter((k) => fm[k].dataset.touched).map((k) => [k, k === "rating" ? rating : fm[k].value]));
+  const values = () => mergeEdits(base, edits());
+  const me = {
+    key, done: false, saving: false,
+    get offer() { return offer; },
+    changed: () => !offer && hasEdits(base, edits(), rename),
+    draft: () => ({ key, hash, bagId: b.id, method: name, edits: edits(), rename }),
+  };
+  live = me;
+
+  const paint = () => {
+    const v = values();
+    for (const k of REVIEW_KEYS) if (k !== "rating" && fm[k].value !== v[k]) fm[k].value = v[k];
+    rating = v.rating;
+    const none = rating === null, mark = $(".mk", track);
+    fm.rating.value = none ? 7 : rating;
+    fm.rating.setAttribute("aria-valuetext", none ? "Not rated" : `${n1(rating)} out of 10`);
+    track.classList.toggle("un", none);
+    track.style.setProperty("--v", none ? 0 : rating);
+    mark.className = `mk ${none ? "none" : rating >= 9 ? "gold" : ""}`;
+    $("b", mark).textContent = none ? "–" : n1(rating);
+    $("#rf-out").textContent = none ? "Not rated yet" : n1(rating);
+    $("#rf-out").classList.toggle("un", none);
+    $("#rf-clear").hidden = none;
+    $("#rf-ratio").textContent = ratioText(v.dose_g, v.water_g) || "–";
+    const on = new Set(flavorList(v.flavors).map(methodId));
+    $$("#rf-picks .chip").forEach((x) => x.setAttribute("aria-pressed", on.has(methodId(x.textContent))));
+  };
+  const applyEdits = (d) => {
+    for (const [k, v] of Object.entries(d.edits)) { fm[k].dataset.touched = "1"; if (k === "rating") rating = v; else fm[k].value = v; }
+    rename = rename || usableName(d.rename);
+  };
+  // Labels, hints, and the select follow the method, or the new name while an existing review is being renamed.
+  const paintMethod = () => {
+    const m = rename || name, kind = methodKind(m);
+    const list = [...f.methods, ...b.reviews.map((r) => r.method), name, m].filter((x, i, all) => all.findIndex((y) => sameMethod(x, y)) === i);
+    fm.method.innerHTML = list.map((x) => `<option value="${esc(x)}" ${sameMethod(x, m) ? "selected" : ""}>${esc(x)}${review(x) && !sameMethod(x, name) ? " (reviewed)" : ""}</option>`).join("") + `<option value="${OTHER}">Another method…</option>`;
+    $("[for=rf-water_g]").textContent = kind.l.water;
+    $("[for=rf-brew_time]").textContent = kind.l.time;
+    for (const [k, h] of [["dose_g", "dose"], ["water_g", "water"], ["temp", "temp"], ["brew_time", "time"], ["recipe", "recipe"]]) fm[k].placeholder = kind.h[h];
+    const note = $("#rf-rename");
+    note.hidden = !(rename || wrong);
+    note.innerHTML = rename ? `Saving moves this review from ${esc(name)} to ${esc(rename)}. <button type="button" class="link">Keep ${esc(name)}</button>`
+      : wrong ? `This is a new review. Was the ${esc(wrong.method)} one filed under the wrong method? <button type="button" class="link">Change ${esc(wrong.method)} to ${esc(name)}</button>` : "";
+    if (rename) $("button", note).onclick = () => { rename = null; paintMethod(); fm.method.focus(); };
+    else if (wrong) $("button", note).onclick = () => switchReview(reviewHash(b.id, wrong.method, fromBrew), { resume: draftKey(b.id, wrong.method), rename: name, focus: "method" });
+  };
+  fm.method.onchange = () => {
+    const m = fm.method.value;
+    if (rename && m !== OTHER && (sameMethod(m, name) || usableName(m))) { rename = usableName(m); paintMethod(); return; }
+    switchReview(reviewHash(b.id, m === OTHER ? "" : m, fromBrew), { trail: { key, bagId: b.id, method: name, isNew: !existing }, focus: m === OTHER ? "new_method" : "method" });
+  };
+  wireBagPicker(name);
+
+  const fault = (k, msg) => {
+    $(`#rf-${k}-err`).textContent = msg;
+    if (msg) fm[k].setAttribute("aria-invalid", "true"); else fm[k].removeAttribute("aria-invalid");
+    return !!msg;
+  };
+  // In Store has no grind setting of its own, so choosing it clears the field.
+  const checkInStore = () => { if (isInStore(fm.grinder.value)) { fm.grind.value = ""; delete fm.grind.dataset.touched; } };
+  let askedUnrated = false;
+  const setRating = (v) => { fm.rating.dataset.touched = "1"; rating = v; askedUnrated = false; $("#rf-unrated").textContent = ""; paint(); };
+  for (const k of REVIEW_KEYS) if (k !== "rating") fm[k].oninput = () => {
+    fm[k].dataset.touched = "1";
+    if (k === "grinder") checkInStore();
+    if (k === "dose_g" || k === "water_g") fault(k, "");
+    paint();
+  };
+  // A tap where the mark already sits fires no input event (and by touch no click), and neither does Enter or Space, so those
+  // count as rating too. A page scroll that starts on the bar moves it first and then cancels the touch: that is undone.
+  fm.rating.oninput = fm.rating.onclick = fm.rating.onpointerup = () => setRating(+fm.rating.value);
+  let before = null;
+  fm.rating.onpointerdown = () => { before = { rating, touched: fm.rating.dataset.touched }; };
+  fm.rating.onpointercancel = () => {
+    if (!before) return;
+    if (!before.touched) delete fm.rating.dataset.touched;
+    rating = before.rating; before = null;
+    paint();
+  };
+  fm.rating.onkeydown = (e) => { if (rating === null && (e.key === " " || e.key === "Enter")) { e.preventDefault(); setRating(+fm.rating.value); } };
+  $("#rf-clear").onclick = () => { setRating(null); fm.rating.focus(); };
+  $$("[data-step]", fm).forEach((x) => x.onclick = () => setRating(stepRating(rating, +x.dataset.step)));
+  $$("#rf-picks .chip").forEach((x) => x.onclick = () => { fm.flavors.value = toggleFlavor(fm.flavors.value, x.textContent); fm.flavors.dataset.touched = "1"; paint(); });
+
+  const bar = (asking) => {
+    barBox.innerHTML = asking
+      ? `<p>Delete this ${esc(name)} review?</p><button type="button" id="rf-keep">Keep it</button><button type="button" class="danger" id="rf-delete">Delete review</button>`
+      : `<button type="submit" class="primary" id="rf-save">Save review</button><button type="button" id="rf-cancel">Cancel</button>${existing ? `<button type="button" class="danger quiet" id="rf-ask">Delete</button>` : ""}`;
+    if (asking) {
+      const keep = () => { bar(false); $("#rf-ask").focus(); };
+      $("#rf-keep").onclick = keep;
+      $("#rf-delete").onclick = remove;
+      barBox.onkeydown = (e) => { if (e.key === "Escape" && !me.saving) keep(); };
+      $("#rf-keep").focus();
+      return;
+    }
+    barBox.onkeydown = null;
+    $("#rf-save").disabled = !!offer;
+    $("#rf-cancel").onclick = cancel;
+    if (existing) $("#rf-ask").onclick = () => { $("#rf-err").textContent = ""; bar(true); };
+  };
+  function cancel() {
+    if (me.changed()) {
+      const d = me.draft();
+      toast("Changes discarded", "Restore", () => { if (!drafts.has(d.key)) drafts.set(d.key, d); openReview(d.hash, { resume: d.key }); });
+    }
+    me.done = true;
+    location.hash = bagHash;
+  }
+  // Save and delete: one at a time, and nothing is let go of until the server has answered.
+  async function send(btn, busyText, request, doneText, failText) {
+    if (me.saving) return;
+    const label = btn.textContent;
+    const busy = (on) => { me.saving = on; cols.inert = on; $$("button", barBox).forEach((x) => x.disabled = on); btn.textContent = on ? busyText : label; };
+    $("#rf-err").textContent = "";
+    dropToast();
+    busy(true);
+    let res;
+    try { res = await request(); } catch (err) {
+      busy(false);
+      const why = `${failText} ${err.message}`;
+      if (live !== me) return toast(why, ...(me.kept && drafts.get(key) === me.kept ? ["Restore", () => openReview(hash, { resume: key })] : []));
+      $("#rf-err").textContent = `${why}${/[.!?]$/.test(err.message) ? "" : "."} ${err.status === 401 ? "Sign in again in another tab, then try again here." : "Your edits are still here."}`;
+      btn.focus();
+      return;
+    }
+    S.facets = null;
+    me.done = true;
+    const mine = me.kept || offer;
+    if (mine && drafts.get(key) === mine) drafts.delete(key);
+    toast(doneText(res));
+    if (live === me) location.hash = bagHash;
+    // the user moved on while it was saving: refresh a screen of this bag that was loaded too early, unless it holds newer edits
+    else if ((!live || live.offer) && /^#\/(brew|bag\/\d+(\/review)?)(\?|$)/.test(location.hash)) route();
+  }
+  function remove() {
+    send($("#rf-delete"), "Deleting…", () => api("reviews/" + existing.id, { method: "DELETE" }), () => `${name} review deleted`, "The review was not deleted.");
+  }
+  fm.onsubmit = (e) => {
+    e.preventDefault();
+    if (me.saving || offer || !$("#rf-save")) return;
+    const v = values(), kind = methodKind(rename || name);
+    const bad = [["dose_g", "Coffee in", kind.h.dose], ["water_g", kind.l.water.replace(" (g)", ""), kind.h.water]].filter(([k, label, eg]) => fault(k, gramsFault(v[k], label, eg)));
+    if (bad.length) return fm[bad[0][0]].focus();
+    if (v.rating === null && !askedUnrated) {  // first Save without a rating: say so once; a second Save goes through
+      askedUnrated = true;
+      $("#rf-unrated").textContent = "No rating yet. Tap the bar to rate, or tap Save again to save without one.";
+      toast("No rating yet. Tap Save again to save without one.");
+      track.scrollIntoView({ block: "center" });
+      return;
+    }
+    send($("#rf-save"), "Saving…", () => api(`bags/${b.id}/reviews`, { method: "PUT", body: reviewPayload(v, rename || name, existing) }),
+      (res) => (res.created ? "Review saved" : "Review updated"), "The review was not saved.");
+  };
+
+  if (draft) applyEdits(draft);
+  if (offer) {
+    cols.inert = true;
+    const answer = (restore) => {
+      if (restore) applyEdits(offer);
+      drafts.delete(key);
+      offer = null;
+      cols.inert = false;
+      $("#rf-offer").remove();
+      paintMethod(); paint(); bar(false);
+      fm.method.focus({ preventScroll: true });
+      toast(restore ? "Unsaved edits restored" : "Unsaved edits discarded");
+    };
+    $("#rf-restore").onclick = () => answer(true);
+    $("#rf-discard").onclick = () => answer(false);
+  }
+  paintMethod(); paint(); bar(false);
+
+  if (existing) return;
+  // The form is usable while the last recipe loads: it becomes the new base, under whatever the user has typed by then.
+  api(`last-recipe?method=${encodeURIComponent(name)}&coffee_id=${b.coffee.id}`).then((p) => {
+    if (seq !== reviewSeq) return;
+    base = reviewBase(null, p, base.brewed_on);
+    paint();
+    $("#rf-prefill").textContent = prefillNote(p, name);
+  }).catch(() => { if (seq === reviewSeq) $("#rf-prefill").textContent = `Could not load your last ${name} recipe.`; });
 }
 
 /* ---------- add / edit bag ---------- */
