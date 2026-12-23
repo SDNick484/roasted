@@ -240,32 +240,168 @@ function coffeeCard(c) {
       <div class="k">${[c.origin, c.process].filter(Boolean).map(esc).join(" · ")}</div>
       <div class="k">${c.bag_count} bag${c.bag_count === 1 ? "" : "s"}${best ? ` · best as ${esc(best.method)}` : ""}</div></div></a>`;
 }
+/* test:begin list */
+// Matching, sorting, and grouping for the bag list. Pure; a "bag" is an item of GET bags.
+const BL_STATUS = [["open", "Open"], ["sealed", "Sealed"], ["finished", "Finished"]];
+const BL_SORTS = [["open", "Open bags first"], ["recent", "Recently bought"], ["rating", "Highest rated"], ["name", "Coffee name"], ["roaster", "Roaster name"]];
+const blFold = (s) => String(s ?? "").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().trim();
+// "Brazil, Colombia" is two origins; split the way the server does
+const blOrigins = (s) => String(s ?? "").split(/[,/&;+]|\band\b/).map((x) => x.trim()).filter(Boolean);
+// one option per distinct value, ignoring case and accents
+const blUniq = (list) => [...new Map(list.filter(Boolean).map((x) => [blFold(x), x])).values()].sort((a, b) => a.localeCompare(b));
+function blText(b) {
+  const c = b.coffee;
+  return blFold([c.name, b.roaster.name, b.roaster.city, c.origin, c.region, c.process, c.roast_level, c.producer, c.varietal,
+    c.roaster_notes, b.shop, b.city, b.country, b.trip, b.notes, ...b.reviews.flatMap((r) => [r.method, r.flavors, r.notes])].join(" "));
+}
+// f: { q, status, method, origin, process }, each "" for any
+function blMatch(b, f) {
+  if (f.status && b.status !== f.status) return false;
+  if (f.method && !b.reviews.some((r) => blFold(r.method) === blFold(f.method))) return false;
+  if (f.origin && !blOrigins(b.coffee.origin).some((o) => blFold(o) === blFold(f.origin))) return false;
+  if (f.process && blFold(b.coffee.process) !== blFold(f.process)) return false;
+  const text = blText(b);
+  return blFold(f.q).split(/\s+/).every((word) => text.includes(word));
+}
+// the rating a bag ranks by: its best, or the chosen method's. Not rated is -1, below a 0.
+const blScore = (b, method) => Math.max(-1, ...b.reviews
+  .filter((r) => isRated(r) && (!method || blFold(r.method) === blFold(method))).map((r) => r.rating));
+function blSort(bags, sort, method) {
+  const recent = (a, b) => (b.purchased_on || "").localeCompare(a.purchased_on || "");  // undated last
+  const rank = (b) => BL_STATUS.findIndex(([k]) => k === b.status);
+  const by = {
+    open: (a, b) => rank(a) - rank(b) || recent(a, b),
+    recent,
+    rating: (a, b) => blScore(b, method) - blScore(a, method) || recent(a, b),
+    name: (a, b) => a.coffee.name.localeCompare(b.coffee.name) || recent(a, b),
+    roaster: (a, b) => a.roaster.name.localeCompare(b.roaster.name) || recent(a, b),
+  }[sort] || recent;
+  return [...bags].sort(by);
+}
+// Sorted bags as [{ status, label, bags }]. Only "open bags first" with no status chosen has headed groups.
+function blGroups(bags, sort, status) {
+  if (sort !== "open" || status) return bags.length ? [{ status: "", label: "", bags }] : [];
+  return BL_STATUS.map(([k, label]) => ({ status: k, label, bags: bags.filter((b) => b.status === k) })).filter((g) => g.bags.length);
+}
+/* test:end list */
+
+// search, method, origin, and process live in S so links can set them; all of it outlasts a visit to a bag
+const BL = { status: "", sort: "open", more: false, y: 0, width: 226, bags: [] };
+const BL_KEYS = ["q", "origin", "process", "method"];
+const blOnList = () => /^#\/?coffees(\?|$)/.test(location.hash);
+const blSvg = (d) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+const BL_SEARCH = blSvg('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>');
+const BL_FILTER = blSvg('<path d="M4 7h16M7 12h10M10 17h4"/>');
+const BL_DOWN = blSvg('<path d="M12 5v14M7 14l5 5 5-5"/>');
+const blFilters = () => ({ q: S.q, status: BL.status, method: S.method, origin: S.origin, process: S.process });
+
+function blRow(b, grouped) {
+  const c = b.coffee;
+  const status = BL_STATUS.find(([k]) => k === b.status)?.[1] || "";
+  const age = b.status === "finished" ? `Finished ${fmtDay(b.finished_on)}`
+    : b.roast_age_today == null ? "Roast date unknown" : `${b.roast_age_today} day${b.roast_age_today === 1 ? "" : "s"} off roast`;
+  const brews = b.reviews.length ? scale(b.reviews, { width: BL.width, focus: S.method })
+    : `<div class="bl-none">${ADMIN ? `<a class="bl-first" href="#/bag/${b.id}/review">${icon("plus")}First brew<span class="sr"> of ${esc(c.name)}</span></a>` : `<span class="muted">No brews yet</span>`}</div>`;
+  return `<li class="bl-row"><div class="bl-th">${b.photo ? img(b.photo) : icon("bag")}</div>
+    <div class="bl-info"><a class="bl-name" href="#/bag/${b.id}">${esc(c.name)}</a><div class="bl-sub">${esc(b.roaster.name)}</div>
+      <div class="bl-sub bl-wide">${esc([c.origin, c.process].filter(Boolean).join(", "))}</div></div>
+    <div class="bl-st">${grouped || b.status === "finished" ? "" : `<strong>${status}</strong>`}<span>${esc(age)}</span></div>
+    <div class="bl-brews">${brews}</div>
+    <div class="bl-when">${b.purchased_on ? `<span class="sr">Bought </span>${esc(fmtDay(b.purchased_on))}` : ""}</div></li>`;
+}
+function blResults() {
+  const f = blFilters(), all = BL.bags;
+  const hit = blSort(all.filter((b) => blMatch(b, f)), BL.sort, f.method);
+  const pool = all.filter((b) => blMatch(b, { ...f, status: "" }));
+  $$(".bl-seg button").forEach((x) => {
+    x.setAttribute("aria-pressed", BL.status === x.dataset.status);
+    $("small", x).textContent = x.dataset.status ? pool.filter((b) => b.status === x.dataset.status).length : pool.length;
+  });
+  const n = [f.method, f.origin, f.process].filter(Boolean).length;
+  $("#bl-count").textContent = hit.length === all.length ? `${all.length} bag${all.length === 1 ? "" : "s"}` : `${hit.length} of ${all.length} bags`;
+  $("#bl-clear").hidden = !(n || f.q || f.status);
+  $("#bl-fb").innerHTML = BL_FILTER + (n ? `Filters (${n})` : "Filters");
+  $("#bl-sort").value = BL.sort;
+  $$(".bl-thead [data-sort]").forEach((x) => x.setAttribute("aria-pressed", x.dataset.sort === BL.sort));
+  $("#bl-plot").textContent = f.method ? `${f.method} rating` : "Rating by method";
+  const groups = blGroups(hit, BL.sort, BL.status);
+  $("#bl-res").innerHTML = !all.length
+    ? `<div class="empty">No bags yet.${ADMIN ? ` <a href="#/add">Add the bag you just bought</a>.` : ""}</div>`
+    : !hit.length
+      ? `<div class="empty"><p>No bags match. Try fewer words, or clear the filters to see all ${all.length}.</p><button type="button" data-clear>Clear search and filters</button></div>`
+      : groups.map((g) => `${g.label ? `<h2 class="bl-grp">${g.label} <span>${g.bags.length}</span></h2>` : ""}<ul class="bl-rows">${g.bags.map((b) => blRow(b, !!g.label)).join("")}</ul>`).join("");
+}
+// the plot's width on screen, which decides how marks stack into lanes
+function blWidth() {
+  const u = $$(".bl-thead .axis u");
+  return u[u.length - 1].offsetLeft - u[0].offsetLeft;
+}
+window.addEventListener("scroll", () => { if (blOnList() && $("#bl-res")) BL.y = window.scrollY; }, { passive: true });
+window.addEventListener("resize", debounce(() => {
+  if (!$("#bl-res") || blWidth() === BL.width) return;
+  BL.width = blWidth();
+  blResults();
+}, 150));
+
 async function coffeesView() {
-  const f = await facets();
-  const opt = (arr, cur, label, val = (x) => x.name) => `<option value="">${label}</option>` +
-    arr.map((x) => `<option value="${esc(val(x))}" ${val(x) === cur ? "selected" : ""}>${esc(cap(x.name))} (${x.n})</option>`).join("");
-  view.innerHTML = `
-    <div class="controls">
-      <input class="search" id="q" type="search" placeholder="Search coffee, roaster, origin, notes, city…" value="${esc(S.q)}" autocomplete="off" aria-label="Search">
-      <select id="origin" aria-label="Origin">${opt(f.origins, S.origin, "Origin")}</select>
-      <select id="process" aria-label="Process">${opt(f.processes, S.process, "Process")}</select>
-      <select id="method" aria-label="Brew method">${opt(f.used_methods, S.method, "Method")}</select>
-      <select id="sort" aria-label="Sort"><option value="recent">Recently bought</option><option value="rating">Highest rated</option>
-        <option value="name">Name</option><option value="roaster">Roaster</option></select>
-    </div>
-    <div class="summary muted small" id="summary"></div>
-    <div class="grid" id="grid" style="margin-top:10px"></div><footer class="foot"></footer>`;
-  $("#sort").value = S.sort;
-  const load = async () => {
-    const p = new URLSearchParams();
-    for (const k of ["q", "origin", "process", "method", "sort"]) if (S[k]) p.set(k, S[k]);
-    const d = await api("coffees?" + p);
-    $("#summary").textContent = d.coffees.length === d.total ? `${d.total} coffees` : `${d.coffees.length} of ${d.total} coffees`;
-    $("#grid").innerHTML = d.coffees.length ? d.coffees.map(coffeeCard).join("") : `<div class="empty">Nothing matches.</div>`;
+  // a link with filters starts from those alone; then drop them from the URL, so coming back keeps later changes
+  const p = new URLSearchParams(location.hash.split("?")[1] || "");
+  if (BL_KEYS.some((k) => p.has(k))) {
+    for (const k of BL_KEYS) S[k] = p.get(k) || "";
+    BL.status = ""; BL.y = 0;
+    history.replaceState(null, "", "#/coffees");
+  }
+  const { bags } = await api("bags");
+  if (!blOnList()) return;  // left while loading
+  BL.bags = bags;
+  // selects offer what the bags have; a value from a link takes the option's spelling, or is added so it shows
+  const select = (key, label, values) => {
+    const known = values.find((v) => blFold(v) === blFold(S[key]));
+    if (known) S[key] = known;
+    const all = S[key] && !known ? [...values, S[key]] : values;
+    return `<select class="bl-more" data-f="${key}" aria-label="${label}"><option value="">Any ${label.toLowerCase()}</option>${all.map((v) => `<option value="${esc(v)}"${v === S[key] ? " selected" : ""}>${esc(key === "process" ? cap(v) : v)}</option>`).join("")}</select>`;
   };
-  $("#q").addEventListener("input", debounce((e) => { S.q = e.target.value; load(); }, 220));
-  for (const k of ["origin", "process", "method", "sort"]) $("#" + k).onchange = (e) => { S[k] = e.target.value; load(); };
-  await load();
+  const head = (sort, text, id = "") => `<button type="button" data-sort="${sort}"><span class="sr">Sort by </span><span${id ? ` id="${id}"` : ""}>${text}</span>${BL_DOWN}</button>`;
+  view.innerHTML = `
+    ${pageHead("Coffees", "", `<span class="muted" id="bl-count" aria-live="polite"></span>`)}
+    <div class="bl-tools"><div class="bl-find">${BL_SEARCH}<input id="bl-q" type="search" aria-label="Search coffees" placeholder="Search coffee, roaster, notes" value="${esc(S.q)}" autocomplete="off"></div>
+      <div class="bl-seg" role="group" aria-label="Status">${[["", "All"], ...BL_STATUS].map(([k, t]) => `<button type="button" data-status="${k}">${t} <small></small></button>`).join("")}</div></div>
+    <div class="bl-filters${BL.more ? " bl-open" : ""}"><button type="button" class="bl-fb" id="bl-fb" aria-expanded="${BL.more}"></button>
+      ${select("method", "Method", blUniq(bags.flatMap((b) => b.reviews.map((r) => r.method))))}
+      ${select("origin", "Origin", blUniq(bags.flatMap((b) => blOrigins(b.coffee.origin))))}
+      ${select("process", "Process", blUniq(bags.map((b) => b.coffee.process)))}
+      <button type="button" class="quiet" id="bl-clear" data-clear>Clear</button>
+      <div class="bl-sortby"><label for="bl-sort">Sort</label><select id="bl-sort">${BL_SORTS.map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select></div></div>
+    <div class="panel bleed bl-table"><div class="bl-thead">
+        <div class="bl-h-names">${head("name", "Coffee")}${head("roaster", "Roaster")}</div>
+        <div class="bl-h-st">${head("open", "Status")}</div>
+        <div class="bl-h-plot">${head("rating", "Rating by method", "bl-plot")}${scaleAxis()}</div>
+        <div class="bl-h-when">${head("recent", "Bought")}</div></div>
+      <div id="bl-res"></div></div>`;
+  BL.width = blWidth();
+  blResults();
+  $("#bl-q").oninput = (e) => { S.q = e.target.value; blResults(); };
+  $("#bl-sort").onchange = (e) => { BL.sort = e.target.value; blResults(); };
+  $$("[data-f]").forEach((x) => x.onchange = () => { S[x.dataset.f] = x.value; blResults(); });
+  $$(".bl-seg button").forEach((x) => x.onclick = () => { BL.status = x.dataset.status; blResults(); });
+  $$(".bl-thead [data-sort]").forEach((x) => x.onclick = () => { BL.sort = x.dataset.sort; blResults(); });
+  $("#bl-fb").onclick = (e) => {
+    BL.more = !BL.more;
+    $(".bl-filters").classList.toggle("bl-open", BL.more);
+    e.currentTarget.setAttribute("aria-expanded", BL.more);
+  };
+  const clear = (e) => {
+    if (!e.target.closest("[data-clear]")) return;
+    for (const k of BL_KEYS) S[k] = "";
+    BL.status = "";
+    $("#bl-q").value = "";
+    $$("[data-f]").forEach((x) => x.value = "");
+    blResults();
+    $("#bl-q").focus();
+  };
+  $(".bl-filters").onclick = clear;
+  $("#bl-res").onclick = clear;
+  window.scrollTo(0, BL.y);
 }
 
 /* ---------- coffee ---------- */

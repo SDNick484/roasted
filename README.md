@@ -73,6 +73,13 @@ Edits are accepted only from the app's own pages: one sent by a page on another 
 
 If you'd rather keep the whole thing private, set `PUBLIC_VIEW=0`. `/` then redirects to `/admin`, and photos and the public API need a sign-in.
 
+## The Coffees page
+**Coffees** lists every bag: open ones first (grouped Open, Sealed, and Finished), with each brew plotted by method on one shared 0 to 10 scale. A bag with no brews yet offers **First brew** (the public view says "No brews yet").
+
+Search covers the coffee, roaster, origin, region, process, producer, varietal, place, trip, tasting notes, and review notes, and ignores accents. In the editor it also covers a bag's private notes. Filter by status, brew method, origin, and process (on a phone, the last three are behind **Filters**). Sort with the menu or the column headings: open bags first, recently bought, highest rated, coffee name, or roaster name. With a method chosen, **Highest rated** ranks by that method and the other marks fade.
+
+A link such as `#/coffees?origin=Ethiopia` (also `process`, `method`, and `q`) opens the page with that filter. Search, filters, sort, and scroll position are kept while you open a bag and come back. A coffee's page, with all its bags, is reached from any of them.
+
 ## Adding a bag (on the phone)
 1. **＋ Bag → Take photo** for each side of the bag (front, then back), or **Choose photos** to pick several from the gallery. They're separate buttons because Android hides the camera when a picker allows several files.
 2. **Read the label** sends the photos to Claude. It fills in the roaster, coffee name, origin, region, producer, varietal, process, roast level, the tasting notes on the bag, the roast date and the size. It also matches roasters and coffees you already have, so "SIGHTGLASS" becomes your existing *Sightglass Coffee*. Check anything it flags as uncertain, especially roast dates like 03/04.
