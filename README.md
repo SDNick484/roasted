@@ -101,7 +101,9 @@ If a bag was ground at the café or shop, choose **In Store** as the grinder—t
 
 After a method's first review, its last review takes over from the preset.
 
-`GET /admin/api/shelf` returns the bags still on the shelf. Add `?include_finished=1` to also get the 30 most recently finished bags as `finished_bags`, which the **＋ Brew** bag picker uses. This is an editor endpoint only; finished bags are not part of the public `/api/*` responses.
+`GET /admin/api/shelf` returns the bags still on the shelf. Add `?include_finished=1` to also get the 30 most recently finished bags as `finished_bags`, which the **＋ Brew** bag picker uses. This is an editor endpoint only, but finished bags themselves are not hidden: public `/api/*` responses such as a coffee's page and the bag list include them.
+
+`GET /api/bags` (public) and `GET /admin/api/bags` (editor) return every bag, open, sealed, and finished, as `{"bags": [...], "total": N}`, newest purchase first. Each bag has its status, dates (with `roast_age_today`, which is null once finished), where it was bought, the first photo's file name, its `coffee` and `roaster`, and its `reviews` (method, rating, date, flavors, and notes), highest rating first and unrated last. There are no filter or sort parameters. Prices, GPS points, and the bag's private notes are left out of the public list; the editor list adds only the bag's `notes`.
 
 Brewing a sealed bag marks it opened. **Finished it** takes the bag off the shelf.
 
