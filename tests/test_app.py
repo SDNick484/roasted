@@ -1,5 +1,5 @@
 """Smoke tests:  DATA_DIR is a temp folder; run with  python3 -m pytest -q tests"""
-import io, os, sys, tempfile
+import io, os, re, sys, tempfile
 from pathlib import Path
 
 os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="coffee-test-")
@@ -529,3 +529,8 @@ def test_healthz_commit(tmp_path, monkeypatch):
     (tmp_path / "COMMIT").write_text(a + "\n")
     r = c.get("/healthz", headers={"Cf-Ray": "x"})
     assert r.status_code == 200 and r.get_json()["commit"] == a
+
+
+def test_lookup_user_agent_names_the_public_repository_only():
+    # the place lookup services ask for an identifying agent; it must not name a private host
+    assert re.findall(r"https?://[^\s;)]+", coffee.UA) == ["https://github.com/SDNick484/roasted"]

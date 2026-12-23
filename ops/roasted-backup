@@ -1,6 +1,6 @@
 #!/bin/sh
 # Nightly backup of Roasted, the coffee log (installed by setup-roasted.sh). Runs from /etc/periodic/daily
-# just before ct210-backup, using the same settings, folder and log, so all CT 210 apps land together:
+# just before ct210-backup, using the same settings, folder and log, so all apps on the host land together:
 #   $LOCAL_DIR/<date>/roasted-roasted.db.gz          (kept KEEP_DAYS days)
 #   $BACKUP_TARGET/db/<date>/...  + $BACKUP_TARGET/files/roasted/photos/   (if BACKUP_TARGET is set)
 # Config: /etc/conf.d/ct210-ops     Log: /var/log/ct210-ops.log

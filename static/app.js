@@ -1120,7 +1120,7 @@ function wireBagFields(fm) {
         for (const k of ["shop", "city", "region", "country"]) if (src[k]) fm[k].value = src[k];
         $("#gpsnote").textContent = known ? `You've bought here before: ${known.shop}.` : p.warning || `Got it: ${[p.shop, p.city, p.country].filter(Boolean).join(", ")}. Fix the shop name if it's wrong.`;
       } catch (e) { $("#gpsnote").textContent = e.message; }
-    }, (err) => { $("#gpsnote").textContent = err.code === 1 ? "Location permission was denied (it needs HTTPS: use coffee.nickandrade.com)." : "Couldn't get your location."; },
+    }, (err) => { $("#gpsnote").textContent = err.code === 1 ? "Location permission was denied (it needs HTTPS: use the public address, not the LAN one)." : "Couldn't get your location."; },
     { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
   };
 }
