@@ -440,74 +440,189 @@ async function coffeeView(id) {
 }
 
 /* ---------- bag ---------- */
-function reviewCard(r, bagId) {
-  const recipe = [r.brewer ? esc(r.brewer) : "", r.grinder ? esc(r.grinder) + (r.grind ? " @ " + esc(r.grind) : "") : r.grind ? "grind " + esc(r.grind) : "",
-    r.dose_g ? `${n1(r.dose_g)} g in` : "", r.water_g ? `${n1(r.water_g)} g out` : "",
-    r.dose_g && r.water_g ? `1:${(r.water_g / r.dose_g).toFixed(1)}` : "", r.temp ? esc(r.temp) : "", r.brew_time ? esc(r.brew_time) : ""].filter(Boolean).join(" · ");
-  return `<div class="review">${rate(r.rating)}
-    <div><div class="h">${esc(r.method)}</div>
-      <div class="d">${fmtDay(r.brewed_on)}${r.days_off_roast != null ? ` · ${r.days_off_roast} days off roast` : ""}${r.updated_at && r.created_at !== r.updated_at ? " · edited" : ""}</div>
-      ${recipe ? `<div class="d">${recipe}</div>` : ""}
-      ${r.recipe ? `<div class="d">${esc(r.recipe)}</div>` : ""}
-      ${r.flavor_list.length ? `<div class="chips" style="margin-top:6px">${r.flavor_list.map((f) => `<span class="chip">${esc(f)}</span>`).join("")}</div>` : ""}
-      ${r.notes ? `<div class="n">${esc(r.notes)}</div>` : ""}</div>
-    ${ADMIN ? `<a class="btn" href="#/bag/${bagId}/review?method=${encodeURIComponent(r.method)}">Edit</a>` : ""}</div>`;
+/* test:begin bag */
+// Highest rating first, unrated last. Ties keep the order the API sent (newest brew first).
+const bdSort = (reviews) => {
+  const score = (r) => r.rating ?? -1;
+  return [...reviews].sort((a, b) => score(b) - score(a));
+};
+// Water or yield over coffee in, e.g. "1:16". Empty unless both are recorded.
+const bdRatio = (dose, water) => (dose > 0 && water > 0 ? `1:${n1(Math.round(water / dose * 10) / 10)}` : "");
+// The recipe columns, the same six for every brew. `labels` is methodKind(method).l.
+const bdCells = (r, labels) => [
+  ["Coffee in", r.dose_g ? `${n1(r.dose_g)} g` : ""],
+  [labels.water.replace(" (g)", ""), r.water_g ? `${n1(r.water_g)} g` : ""],
+  ["Ratio", bdRatio(r.dose_g, r.water_g)],
+  ["Grind", r.grind || ""],
+  ["Temp", r.temp || ""],
+  [labels.time, r.brew_time || ""],
+];
+// Methods not reviewed on this bag, the most used first. `used` is facets().used_methods.
+function bdOtherMethods(methods, used, reviews, limit = 6) {
+  const done = new Set(reviews.map((r) => r.method.toLowerCase()));
+  const count = (m) => used.filter((u) => u.name.toLowerCase() === m.toLowerCase()).reduce((n, u) => n + u.n, 0);
+  return methods.filter((m) => !done.has(m.toLowerCase())).sort((a, b) => count(b) - count(a)).slice(0, limit);
+}
+const bdFormHref = (bagId, method) => `#/bag/${bagId}/review${method ? "?method=" + encodeURIComponent(method) : ""}`;
+function reviewCard(r, { bagId, admin, labels }) {
+  const rated = isRated(r);
+  const v = rated ? +r.rating : 0;
+  const day = [fmtDay(r.brewed_on), r.days_off_roast != null ? `day ${r.days_off_roast} off roast` : "",
+    r.updated_at && r.created_at !== r.updated_at ? "edited" : ""].filter(Boolean).join(", ");
+  const how = [[r.brewer, r.grinder].filter(Boolean).join(", "), r.recipe].filter(Boolean);
+  return `<article class="bd-brew">
+    <div class="bd-cols">
+      <div class="bd-who"><h3>${esc(r.method)}</h3><div class="muted small">${esc(day)}</div></div>
+      <div class="sc${rated ? "" : " bd-unrated"}" style="--v:${v}">${scaleGrid()}<span class="sr">${rated ? `Rated ${n1(r.rating)} out of 10` : "Not rated"}</span>
+        <div class="lanes" aria-hidden="true"><span class="mk ${rated ? (r.rating >= 9 ? "gold" : "") : "none rt"}" style="--v:${v}"><b>${rated ? n1(r.rating) : "–"}</b>${rated ? "" : "<span>Not rated</span>"}</span></div></div>
+      <div class="bd-edit">${admin ? `<a class="btn" href="${esc(bdFormHref(bagId, r.method))}" aria-label="Edit ${esc(r.method)} review">Edit</a>` : ""}</div>
+    </div>
+    ${r.notes ? `<p class="bd-text">${esc(r.notes)}</p>` : ""}
+    ${r.flavor_list.length ? `<p class="bd-text muted">Tasted <b>${r.flavor_list.map(esc).join(", ")}</b></p>` : ""}
+    <dl class="bd-rec">${bdCells(r, labels).map(([k, val]) => `<div><dt>${esc(k)}</dt><dd>${val ? esc(val) : `<span class="muted" aria-hidden="true">–</span><span class="sr">not recorded</span>`}</dd></div>`).join("")}</dl>
+    ${how.length ? `<p class="bd-how muted small">${how.map(esc).join(" · ")}</p>` : ""}
+  </article>`;
+}
+// The roaster's city, the status with its date and days off roast, the printed notes, and the map warning.
+function bdHeader(b, { admin }) {
+  const c = b.coffee;
+  const since = b.status === "open" && b.opened_on ? `since ${fmtDay(b.opened_on)}` : b.status === "finished" ? `on ${fmtDay(b.finished_on)}` : "";
+  const age = b.roast_age_today;
+  const off = age == null ? "" : age === 0 ? "roasted today" : `${age} day${age === 1 ? "" : "s"} off roast`;
+  return `<header class="bd-head">
+    <h1 tabindex="-1"><a href="#/coffee/${c.id}">${esc(c.name)}</a></h1>
+    <a class="bd-roaster" href="#/roaster/${b.roaster.id}">${esc(b.roaster.name)}${b.roaster.city ? ", " + esc(b.roaster.city) : ""}</a>
+    <div class="bd-state">${statusPill(b.status)}<span class="muted">${esc([since, off].filter(Boolean).join(", "))}</span></div>
+    ${c.roaster_notes ? `<p class="bd-says"><span class="muted">Roaster's notes:</span> ${esc(c.roaster_notes)}</p>` : ""}
+    ${admin && !b.online && b.map !== "bought" && b.city ? `<p class="note warn bd-warn">${icon("pin")} Couldn't find “${esc(b.city)}” on the map${b.map === "roaster" ? `, so this bag shows at ${esc(b.roaster.name)}'s city instead` : ""}. Check the spelling in <a href="#/bag/${b.id}/edit">Edit bag</a>.</p>` : ""}
+  </header>`;
+}
+// Brew, the one status change that fits, and Edit bag.
+function bdActions(b) {
+  const [act, label] = b.status === "sealed" ? ["open", "Opened today"] : b.status === "open" ? ["finish", "Finished it"] : ["unfinish", "Not finished after all"];
+  return `<div class="bd-actions">
+    <a class="btn primary" href="#/bag/${b.id}/review">＋ Brew</a>
+    <button type="button" data-status="${act}">${label}</button>
+    <a class="btn" href="#/bag/${b.id}/edit">Edit bag</a></div>`;
+}
+// The cover photo, which opens the viewer, or a small "no photo" row.
+function bdPhoto(b, { admin }) {
+  const n = b.photos.length;
+  if (!n) return `<div class="bd-photo bd-nophoto"><span>${icon("camera")} No photo of this bag</span>${admin ? `<div class="picker">${photoPicker("bag-photo-in", false)}</div>` : ""}</div>`;
+  return `<button type="button" class="bd-photo bd-cover" aria-label="View ${n === 1 ? "the photo" : `${n} photos`} larger">
+    <img src="/photos/${esc(b.photos[0].file)}" alt="Bag of ${esc(b.coffee.name)}"><span>${n} photo${n === 1 ? "" : "s"}</span></button>`;
+}
+function bdViewer(b, { admin }) {
+  const n = b.photos.length;
+  if (!n) return "";
+  return `<dialog class="bd-photos" aria-label="Photos of this bag">
+    <div class="bd-bar"><h2>Photos</h2><button type="button" data-close>Close</button></div>
+    ${admin ? `<div class="picker">${photoPicker("bag-photo-in", false)}</div><p class="err" role="alert"></p>` : ""}
+    ${b.photos.map((p, i) => `<figure><img src="/photos/${esc(p.file)}" loading="lazy" alt="Photo ${i + 1} of ${n}">
+      ${admin ? `<figcaption data-photo="${p.id}">${i ? `<button type="button" data-cover="${p.id}">Make cover</button>` : `<span class="muted">Cover photo</span>`}
+        <button type="button" class="danger" data-del="${p.id}">Remove</button></figcaption>` : ""}</figure>`).join("")}
+  </dialog>`;
+}
+function bdBrews(b, { admin, methods, used, labelsFor }) {
+  const others = admin ? `<div class="chips">${bdOtherMethods(methods, used, b.reviews).map((m) => `<a class="chip" href="${esc(bdFormHref(b.id, m))}">＋ ${esc(m)}</a>`).join("")}<a class="chip" href="${bdFormHref(b.id)}">＋ Other…</a></div>` : "";
+  if (!b.reviews.length) {
+    return `<section class="bd-brews"><div class="panel bleed bd-empty"><h2>No brews yet</h2>${admin ? `<p class="muted">Pick a method to log the first one.</p>${others}` : ""}</div></section>`;
+  }
+  return `<section class="bd-brews">
+    <div class="panel bleed"><div class="bd-cols bd-top"><h2>Brews</h2>${scaleAxis()}<span></span></div>
+      ${bdSort(b.reviews).map((r) => reviewCard(r, { bagId: b.id, admin, labels: labelsFor(r.method) })).join("")}</div>
+    ${admin ? `<h2 class="bd-next">Brewed it another way?</h2>${others}` : ""}
+  </section>`;
+}
+const bdList = (rows) => `<dl>${rows.filter((x) => x[1]).map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>`;
+function bdFacts(b, { admin }) {
+  const c = b.coffee;
+  const coffee = [["Origin", c.origin], ["Region", c.region], ["Process", cap(c.process)], ["Roast", cap(c.roast_level)],
+    ["Varietal", c.varietal], ["Producer", c.producer], ["Altitude", c.altitude], ["Blend", c.is_blend ? "Yes" : ""]];
+  const before = b.roast_age_at_purchase;
+  const bag = [["Bought", fmtDay(b.purchased_on)], [b.online ? "Online from" : "Bought at", b.online ? b.shop || "Delivered" : place(b)], ["Trip", b.trip],
+    ["Roasted", b.roast_date ? `${fmtDay(b.roast_date)}${before != null ? ` (${before} days before purchase)` : ""}` : ""],
+    ["Size", grams(b.weight_g)], ["Paid", admin ? money(b.price, b.currency) : ""], ["Opened", fmtDay(b.opened_on)], ["Finished", fmtDay(b.finished_on)]];
+  return `<section class="bd-facts" aria-label="Facts">
+    ${coffee.some((x) => x[1]) ? `<h2>Coffee</h2>${bdList(coffee)}` : ""}
+    <h2>Bag</h2>${bdList(bag)}
+    ${admin && b.notes ? `<h2>Your notes</h2><p class="bd-text">${esc(b.notes)}</p>` : ""}
+    ${b.other_bags.length ? `<h2>Also bought</h2><ul>${b.other_bags.map((o) => `<li><a href="#/bag/${o.id}">${esc(fmtDay(o.purchased_on) || "Another time")}${o.city ? " in " + esc(o.city) : ""}</a></li>`).join("")}</ul>` : ""}
+  </section>`;
+}
+// opts: { admin, methods, used, labelsFor }. The public page (admin false) has no controls and no private fields.
+function bdPage(b, opts) {
+  return `${backLink("#/coffees", "Coffees")}
+    <div class="bd${b.photos.length ? "" : " bd-nop"}">
+      ${bdPhoto(b, opts)}${bdHeader(b, opts)}${opts.admin ? bdActions(b) : ""}${bdBrews(b, opts)}${bdFacts(b, opts)}
+    </div>${bdViewer(b, opts)}
+    <footer class="foot"></footer>`;
+}
+/* test:end bag */
+// True while this bag's page is the one on screen, so a late reply never draws over another page.
+const bdShowing = (id) => new RegExp(`^#/?bag/${id}(\\?|$)`).test(location.hash);
+// The dates to send for a status change. Undo sends back exactly what the bag had.
+function bdStatusChange(b, act) {
+  if (act === "open") return [{ opened_on: todayISO(), finished_on: null }, "Marked open"];
+  if (act === "finish") return [{ finished_on: todayISO(), opened_on: b.opened_on || todayISO() }, "Marked finished"];
+  return [{ finished_on: null }, "Back on the shelf"];
 }
 async function bagView(id) {
   const [b, f] = await Promise.all([api("bags/" + id), facets()]);
-  const c = b.coffee;
-  const reviewed = new Set(b.reviews.map((r) => r.method.toLowerCase()));
-  const untried = f.methods.filter((m) => !reviewed.has(m.toLowerCase()));
-  const facts = [
-    ["Bought", [fmtDay(b.purchased_on), b.online ? "online" : place(b)].filter(Boolean).join(" · ")],
-    ["Trip", b.trip], ["Roasted", b.roast_date ? `${fmtDay(b.roast_date)}${b.roast_age_at_purchase != null ? ` (${b.roast_age_at_purchase} days before purchase)` : ""}` : ""],
-    ["Size", grams(b.weight_g)], ...(ADMIN ? [["Paid", money(b.price, b.currency)]] : []),
-    ["Opened", fmtDay(b.opened_on)], ["Finished", fmtDay(b.finished_on)],
-  ].filter((x) => x[1]);
-  view.innerHTML = `
-    <div class="hero">
-      <div><div class="gallery" id="gal">${b.photos.length ? b.photos.map((p) => img(p.file, false)).join("") : `<div class="ph">${BEAN}</div>`}</div>
-        ${ADMIN ? `<div class="thumbs">${b.photos.map((p, i) => `<span class="ti">${img(p.file)}<button data-del="${p.id}" title="Remove photo" aria-label="Remove photo">${icon("x")}</button>
-            ${i ? `<button data-cover="${p.id}" title="Make this the main photo" aria-label="Make this the main photo" style="left:-8px;right:auto">${icon("star")}</button>` : ""}</span>`).join("")}</div>
-          <div class="picker" style="margin-top:8px">${photoPicker("bag-photo-in", false)}</div>` : ""}
-      </div>
-      <div>
-        <a class="crumb" href="#/roaster/${b.roaster.id}">${esc(b.roaster.name)}${b.roaster.city ? " · " + esc(b.roaster.city) : ""}</a>
-        <h1><a href="#/coffee/${c.id}" style="text-decoration:none">${esc(c.name)}</a></h1>
-        <div class="chips">${[c.origin, c.region, c.process, c.roast_level && c.roast_level + " roast", c.varietal].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>
-        ${c.roaster_notes ? `<p class="lede"><span class="muted">On the bag:</span> ${esc(c.roaster_notes)}</p>` : ""}
-        <dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}
-          ${b.roast_age_today != null ? `<dt>Today</dt><dd>${ageText(b.roast_age_today)}</dd>` : ""}</dl>
-        ${ADMIN && b.notes ? `<p class="note">${esc(b.notes)}</p>` : ""}
-        ${ADMIN && !b.online && b.map !== "bought" && b.city ? `<p class="note warn">${icon("pin")} Couldn't find “${esc(b.city)}” on the map${b.map === "roaster" ? `, so this bag shows at ${esc(b.roaster.name)}'s city instead` : ""}. Check the spelling in <a href="#/bag/${b.id}/edit">Edit bag</a>.</p>` : ""}
-        ${ADMIN ? `<div class="actions">
-          <a class="btn primary" href="#/bag/${b.id}/review">＋ Brew</a>
-          ${b.status === "sealed" ? `<button id="open">Opened today</button>` : ""}
-          ${b.status !== "finished" ? `<button id="finish">Finished it</button>` : `<button id="unfinish" class="link">Not finished after all</button>`}
-          <a class="btn" href="#/bag/${b.id}/edit">Edit bag</a></div>` : ""}
-        ${b.other_bags.length ? `<p class="small muted">Also bought ${b.other_bags.map((o) => `<a href="#/bag/${o.id}">${fmtDay(o.purchased_on) || "another time"}${o.city ? " in " + esc(o.city) : ""}</a>`).join(", ")}.</p>` : ""}
-      </div>
-    </div>
-    <div class="section-h"><h2>Reviews</h2><span class="muted small">one per brew method — edit as you dial it in</span></div>
-    <div class="reviews">${b.reviews.length ? b.reviews.map((r) => reviewCard(r, b.id)).join("") : `<div class="muted">Not reviewed yet.</div>`}</div>
-    ${ADMIN ? `<h3 style="margin-top:18px">${b.reviews.length ? "Brewed it another way?" : "Review it"}</h3>
-      <div class="method-add">${untried.map((m) => `<a class="chip" href="#/bag/${b.id}/review?method=${encodeURIComponent(m)}">＋ ${esc(m)}</a>`).join("")}
-      <a class="chip" href="#/bag/${b.id}/review">＋ Other…</a></div>` : ""}
-    <footer class="foot"></footer>`;
+  if (!bdShowing(id)) return;  // left while loading
+  view.innerHTML = bdPage(b, { admin: ADMIN, methods: f.methods, used: f.used_methods, labelsFor: (m) => methodKind(m).l });
+  const dlg = $(".bd-photos");
+  if (dlg) {
+    $(".bd-cover").onclick = () => dlg.showModal();
+    $("[data-close]", dlg).onclick = () => dlg.close();
+    dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
+  }
   if (!ADMIN) return;
-  const put = async (body, msg) => { await api("bags/" + id, { method: "PUT", body }); toast(msg); bagView(id); };
-  $("#open") && ($("#open").onclick = () => put({ opened_on: todayISO() }, "Marked open"));
-  $("#finish") && ($("#finish").onclick = () => put({ finished_on: todayISO(), opened_on: b.opened_on || todayISO() }, "Marked finished"));
-  $("#unfinish") && ($("#unfinish").onclick = () => put({ finished_on: null }, "Back on the shelf"));
+
+  const redraw = async (focus) => {
+    if (!bdShowing(id)) return;
+    await bagView(id);
+    $(focus)?.focus({ preventScroll: true });
+  };
+  const put = async (body) => { await api("bags/" + id, { method: "PUT", body }); await redraw(".bd-head h1"); };
+  $("[data-status]").onclick = async (e) => {
+    const [body, msg] = bdStatusChange(b, e.currentTarget.dataset.status);
+    const before = { opened_on: b.opened_on ?? null, finished_on: b.finished_on ?? null };
+    try {
+      await put(body);
+      toast(msg, "Undo", () => put(before).then(() => toast("Undone"), (err) => toast(err.message)));
+    } catch (err) { toast(err.message); }
+  };
   $$(".bag-photo-in").forEach((inp) => inp.onchange = async (e) => {
     if (!e.target.files.length) return;
     const fd = new FormData();
     for (const file of e.target.files) fd.append("file", await shrink(file), "photo.jpg");
+    dlg?.close();
     toast("Uploading…");
-    try { await api(`bags/${id}/photos`, { method: "POST", body: fd }); bagView(id); } catch (err) { toast(err.message); }
+    try { await api(`bags/${id}/photos`, { method: "POST", body: fd }); await redraw(".bd-cover"); toast("Photo added"); } catch (err) { toast(err.message); }
   });
-  $$("[data-del]").forEach((x) => x.onclick = async () => { if (!confirm("Remove this photo?")) return; await api("photos/" + x.dataset.del, { method: "DELETE" }); bagView(id); });
-  $$("[data-cover]").forEach((x) => x.onclick = async () => { await api(`photos/${x.dataset.cover}/cover`, { method: "POST" }); bagView(id); });
+  if (!dlg) return;
+  // A photo change redraws the page, then reopens the viewer if there is still a photo to show.
+  const change = async (path, method) => {
+    try {
+      await api(path, { method });
+      await redraw(".bd-cover");
+      if (bdShowing(id)) $(".bd-photos")?.showModal();
+    } catch (err) { $(".err", dlg).textContent = err.message; }
+  };
+  dlg.onclick = (e) => {
+    if (e.target === dlg) return dlg.close();
+    const x = e.target.closest("button");
+    if (!x) return;
+    const row = x.closest("figcaption");
+    if (x.dataset.cover) change(`photos/${x.dataset.cover}/cover`, "POST");
+    else if (x.dataset.del) {
+      row.dataset.was = row.innerHTML;
+      row.innerHTML = `<strong>Remove this photo?</strong><button type="button" data-keep>Keep it</button><button type="button" class="danger" data-yes>Remove it</button>`;
+      $("[data-keep]", row).focus();
+    } else if ("keep" in x.dataset) { row.innerHTML = row.dataset.was; $("[data-del]", row).focus(); }
+    else if ("yes" in x.dataset) change("photos/" + row.dataset.photo, "DELETE");
+  };
 }
 
 /* ---------- photos ---------- */
