@@ -570,5 +570,92 @@ body:has(.sticky-actions) #toast { bottom: calc(84px + env(safe-area-inset-botto
 /* ========== bag: end ========== */
 
 /* ========== review form: begin ========== */
+.rf-cols { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); transition: opacity .15s; }
+.rf [hidden] { display: none; }
+.rf-cols[inert] { opacity: .5; }
+.rf-cols > section { padding: 20px 24px 24px; min-width: 0; display: grid; gap: 18px; align-content: start; }
+.rf-cols > section + section { border-left: 1px solid var(--hairline); }
+.rf h2, .rf-pick h2 { font-size: 18px; line-height: 1.4; font-weight: 700; margin: 0; }
+.rf .hint, .rf-pick .hint { font-size: 14px; margin: 0; overflow-wrap: anywhere; }
+.rf .hint:empty, .rf .err:empty, .rf-pick .err:empty { display: none; }
+.rf .err, .rf-pick .err { margin: 6px 0 0; }
+.rf-ren:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin-top: -8px; }
+.rf-ren button.link { padding: 2px 0; }
+.rf button.link { color: var(--link); font-weight: 600; font-size: 14px; text-align: left; }
+.rf-f { min-width: 0; display: grid; gap: 5px; align-content: start; }
+.rf-f > label, .rf-lab, #rf-other > label { font-size: 14px; line-height: 1.5; font-weight: 600; }
+.rf-f .chips { margin-top: 6px; }
+.rf-f .chip { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.rf-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.rf-three { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 72px; gap: 14px; }
+#rf-ratio { min-height: 44px; display: flex; align-items: center; font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* rating: a mark dragged along the shared scale. The range input on top is see-through and takes touch, mouse, and keyboard. */
+.rf-rate { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.rf-rate output { margin-right: auto; font-size: 28px; line-height: 1; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.rf-rate output.un { font-size: 18px; letter-spacing: 0; }
+.rf-rate button { padding: 0 14px; }
+.rf-rate button.rf-sq { width: 44px; padding: 0; }
+.sc.rf-track { display: block; height: 48px; margin-top: 4px; }
+.rf-track::before, .rf-track::after { content: ""; position: absolute; top: 21px; left: var(--x0); height: 6px; border-radius: 3px; }
+.rf-track::before { right: var(--x1); background: var(--surface-ceramic); }
+.rf-track::after { width: calc((100% - var(--x0) - var(--x1)) * var(--v) / 10); background: var(--bar); }
+.rf-track.un::after { display: none; }
+/* 44px thumb: its center travels exactly from 0 to 10 on the axis */
+.rf-track input[type=range] { -webkit-appearance: none; appearance: none; position: absolute; z-index: 2; top: 0; height: 48px; margin: 0; padding: 0; border: 0;
+  left: calc(var(--x0) - 22px); width: calc(100% - var(--x0) - var(--x1) + 44px); opacity: 0; cursor: pointer; touch-action: pan-y; }
+.rf-track input::-webkit-slider-thumb { -webkit-appearance: none; width: 44px; height: 44px; }
+.rf-track input::-moz-range-thumb { width: 44px; height: 44px; border: 0; }
+.rf-track .mk { z-index: 1; top: 7px; height: 34px; line-height: 34px; font-size: 17px; }
+.rf-track .mk b { min-width: 50px; border-radius: 17px; }
+.rf-track .mk.none { left: 25px; }
+.rf-track input:focus-visible + .mk b { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
+.rf .axis { height: 22px; line-height: 22px; }
+.rf-others .mk b { background: var(--chip); color: var(--chip-ink); }
+.rf-others .mk.none b { background: var(--card); color: var(--ink); }
+#rf-unrated:not(:empty) { margin-top: 8px; font-weight: 600; color: var(--ink); }
+
+.rf-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }
+.rf-offer p { margin: 0; flex: 1 1 240px; font-weight: 600; }
+.rf-bar { padding: 12px 24px calc(12px + env(safe-area-inset-bottom)); background: var(--card); border-radius: 0 0 var(--radius-card) var(--radius-card); }
+.rf-bar .err { margin: 0 0 10px; }
+#rf-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+#rf-bar p { margin: 0 auto 0 0; font-weight: 600; overflow-wrap: anywhere; }
+#rf-ask { margin-left: auto; }
+
+/* method picker */
+.rf-pick { padding: 20px 24px 24px; display: grid; gap: 24px; margin-bottom: 48px; }
+.rf-pick > .rf-f { max-width: 520px; }
+.rf-pick ul { list-style: none; padding: 0; margin: 10px 0 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 28px; }
+.rf-pick li { border-top: 1px solid var(--hairline); }
+.rf-pick li a { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 60px; padding: 8px; margin: 0 -8px; border-radius: 8px; text-decoration: none; }
+.rf-pick li a:hover { background: color-mix(in srgb, var(--green-light) 24%, var(--card)); }
+.rf-pick li a > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.rf-pick strong { display: block; font-weight: 650; }
+.rf-pick small { display: block; font-size: 13px; line-height: 1.5; color: var(--ink-soft); }
+.rf-pick small:empty { display: none; }
+.rf-pick small.rf-kept { color: var(--link); font-weight: 650; }
+.rf-score { flex: none; min-width: 40px; padding: 2px 8px; text-align: center; border-radius: 14px; background: var(--green-accent); color: var(--on-green); font-weight: 700; font-variant-numeric: tabular-nums; }
+.rf-score.gold { background: var(--gold); color: var(--green-british-racing); }
+.rf-score.none { background: none; color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--ink-soft); }
+#rf-other { max-width: 520px; }
+#rf-other > div { display: flex; gap: 8px; margin-top: 5px; }
+
+@media (min-width: 761px) { .rf { margin-bottom: 28px; } }
+@media (max-width: 1100px) {
+  .rf-cols { grid-template-columns: minmax(0, 1fr); }
+  .rf-cols > section + section { border-left: 0; border-top: 1px solid var(--hairline); }
+  .rf-pick ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .rf-cols > section { padding: 16px 16px 22px; }
+  .rf-pick { padding: 18px 16px; margin-bottom: 0; }
+  .rf-pick ul { grid-template-columns: minmax(0, 1fr); }
+  .rf-f .chip:nth-child(n + 15):not([aria-pressed=true]) { display: none; }  /* keeps the recipe within reach */
+  .rf-offer button { flex: 1; }
+  .rf-bar { padding: 10px 16px max(10px, env(safe-area-inset-bottom)); border-radius: 0; }
+  #rf-bar p { flex: 1 0 100%; }
+  #rf-save, #rf-keep, #rf-delete { flex: 1; }
+}
 
 /* ========== review form: end ========== */
