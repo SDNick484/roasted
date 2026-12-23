@@ -602,6 +602,43 @@ def get_bag(bag_id, private):
     return jsonify(d)
 
 
+BAG_LIST_SQL = """
+SELECT b.*, c.id AS c_id, c.name AS c_name, c.origin AS c_origin, c.region AS c_region, c.process AS c_process,
+  c.roast_level AS c_roast_level, c.varietal AS c_varietal, c.producer AS c_producer,
+  c.roaster_notes AS c_roaster_notes, r.id AS r_id, r.name AS r_name, r.city AS r_city
+FROM bags b JOIN coffees c ON c.id=b.coffee_id JOIN roasters r ON r.id=c.roaster_id
+ORDER BY coalesce(b.purchased_on, b.created_at) DESC, b.id DESC
+"""
+# What GET /api/bags publishes. A new column stays out of the response until it is named here.
+BAG_LIST_FIELDS = ("id", "status", "purchased_on", "roast_date", "roast_age_today", "opened_on", "finished_on",
+                   "shop", "city", "country", "online", "trip")
+BAG_LIST_COFFEE_FIELDS = ("id", "name", "origin", "region", "process", "roast_level", "varietal", "producer",
+                          "roaster_notes")
+BAG_LIST_ROASTER_FIELDS = ("id", "name", "city")
+BAG_LIST_REVIEW_FIELDS = ("id", "method", "rating", "brewed_on", "flavors", "notes")
+
+
+def list_bags(private):
+    """Every bag with each review's method and rating. Three queries, however many bags there are."""
+    rows = db().execute(BAG_LIST_SQL).fetchall()
+    photos = photos_for([r["id"] for r in rows])
+    reviews = {}
+    for v in db().execute("SELECT * FROM reviews ORDER BY rating IS NULL, rating DESC, id"):
+        reviews.setdefault(v["bag_id"], []).append({k: v[k] for k in BAG_LIST_REVIEW_FIELDS})
+    out = []
+    for r in rows:
+        b = bag_out(r, private)
+        d = {k: b.get(k) for k in BAG_LIST_FIELDS}
+        d["photo"] = (photos.get(r["id"]) or [{}])[0].get("file")
+        d["coffee"] = {k: r["c_" + k] for k in BAG_LIST_COFFEE_FIELDS}
+        d["roaster"] = {k: r["r_" + k] for k in BAG_LIST_ROASTER_FIELDS}
+        d["reviews"] = reviews.get(r["id"], [])
+        if private:
+            d["notes"] = b.get("notes")  # so the owner can search them
+        out.append(d)
+    return jsonify(bags=out, total=len(out))
+
+
 def list_roasters(private):
     rows = [roaster_out(r, private) for r in db().execute("""
         SELECT r.*, count(DISTINCT c.id) AS coffee_count, count(DISTINCT b.id) AS bag_count,
@@ -773,6 +810,7 @@ for prefix, private in (("/api", False), ("/admin/api", True)):
     app.add_url_rule(f"{prefix}/feed", f"feed_{private}", _wrap(feed))
     app.add_url_rule(f"{prefix}/coffees", f"coffees_{private}", _wrap(list_coffees))
     app.add_url_rule(f"{prefix}/coffees/<int:coffee_id>", f"coffee_{private}", _wrap(get_coffee))
+    app.add_url_rule(f"{prefix}/bags", f"bags_{private}", _wrap(list_bags))
     app.add_url_rule(f"{prefix}/bags/<int:bag_id>", f"bag_{private}", _wrap(get_bag))
     app.add_url_rule(f"{prefix}/roasters", f"roasters_{private}", _wrap(list_roasters))
     app.add_url_rule(f"{prefix}/roasters/<int:roaster_id>", f"roaster_{private}", _wrap(get_roaster))
