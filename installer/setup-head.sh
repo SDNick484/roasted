@@ -1,5 +1,5 @@
 #!/bin/sh
-# Roasted (coffee log) installer for Alpine Linux (OpenRC) — CT 210, next to Cookbooks / Dinner Log / wish list.
+# Roasted (coffee log) installer for Alpine Linux (OpenRC), next to Cookbooks / Dinner Log / wish list.
 # Re-runnable: upgrades the app in place; never touches existing data, and only *adds*
 # missing settings to existing config files.
 #
@@ -109,7 +109,7 @@ add_setting "$CONF" MCP_TOKEN "$(head -c 24 /dev/urandom | base64 | tr '+/' '-_'
 add_setting "$CONF" MCP_PUBLIC 1 "1 = /mcp without a token serves public read-only tools"
 chmod 640 "$CONF"; chown root:"$SVC_USER" "$CONF"
 
-# health checks: add Roasted to the CT 210 list (app-health reads HEALTH_CHECKS from ct210-ops)
+# health checks: add Roasted to the host's list (app-health reads HEALTH_CHECKS from ct210-ops)
 if [ -f "$OPS_CONF" ] && ! grep -q '^HEALTH_CHECKS=' "$OPS_CONF"; then
   cat >> "$OPS_CONF" <<EOF
 
@@ -159,11 +159,11 @@ echo "Roasted is running:  http://$IP:$PORT/        (editing on the LAN: http://
 echo "Health: $(wget -qO- http://127.0.0.1:$PORT/healthz)"
 [ -n "${ADDED:-}" ] && echo "New settings added:${ADDED}"
 grep -q '^ANTHROPIC_API_KEY=$' "$CONF" && echo "  - Label reading is off until you set ANTHROPIC_API_KEY in $CONF"
-grep -q '^CF_AUD=$' "$CONF" && echo "  - Set CF_AUD in $CONF after creating the Access app for coffee.nickandrade.com/admin"
+grep -q '^CF_AUD=$' "$CONF" && echo "  - Set CF_AUD in $CONF after creating the Access app for <your hostname>/admin"
 [ "${HC:-}" = added ] && echo "  - Added Roasted to HEALTH_CHECKS in $OPS_CONF"
 [ "${HC:-}" = manual ] && echo "  - $OPS_CONF already has a custom HEALTH_CHECKS: add  Roasted|http://127.0.0.1:$PORT/healthz|roasted"
 [ -f "$OPS_CONF" ] || echo "  - No $OPS_CONF (Cookbooks' ops jobs): backups still run nightly into /var/backups/ct210"
-echo "  - Tunnel: coffee.nickandrade.com -> http://$IP:$PORT"
+echo "  - Tunnel: <your hostname> -> http://$IP:$PORT"
 echo "  - Private MCP tools: /mcp on the public hostname, with the header Authorization: Bearer <MCP_TOKEN from $CONF>"
 echo "Config: $CONF   Data: $DATA_DIR   Logs: /var/log/roasted.log, /var/log/ct210-ops.log"
 exit 0

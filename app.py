@@ -1,5 +1,5 @@
 """Roasted — a log of the coffee beans I buy (mostly from roasters on trips) and how each one brewed.
-Flask + SQLite, a sibling of Cookbooks / Dinner Log / the wish list on CT 210.
+Flask + SQLite, a sibling of Cookbooks / Dinner Log / the wish list on the same host.
 
 Model:  roaster -> coffee (one offering, e.g. "Ethiopia Guji Hambela, natural")
                 -> bag (one purchase: where, when, roast date, price, photos)
@@ -42,7 +42,7 @@ DEFAULT_GRINDER = os.environ.get("DEFAULT_GRINDER", "Baratza Encore (M2 burrs)")
 DEFAULT_CURRENCY = os.environ.get("DEFAULT_CURRENCY", "USD").strip().upper() or "USD"
 MCP_TOKEN = os.environ.get("MCP_TOKEN", "").strip()
 MCP_PUBLIC = os.environ.get("MCP_PUBLIC", "1") == "1"
-UA = "roasted/1.0 (personal coffee log; https://coffee.nickandrade.com)"
+UA = "roasted/1.0 (personal coffee log; https://github.com/SDNick484/roasted)"
 
 app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = 40 * 1024 * 1024

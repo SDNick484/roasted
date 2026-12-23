@@ -1,9 +1,9 @@
 # Roasted
 
-My coffee log: the beans I buy, often a pound from an independent roaster on a trip, and how each one brewed. It's like Untappd, but for my own bags. Flask + SQLite, one small service on CT 210 next to Cookbooks, Dinner Log and the wish list, styled with my Café Green design system.
+My coffee log: the beans I buy, often a pound from an independent roaster on a trip, and how each one brewed. It's like Untappd, but for my own bags. Flask + SQLite, one small service on my app host next to Cookbooks, Dinner Log and the wish list, styled with my Café Green design system.
 
-- **Public** `https://coffee.nickandrade.com/` shows the feed, coffees, roasters and stats. Prices, private notes and GPS points are left out.
-- **Editing** at `https://coffee.nickandrade.com/admin` sits behind Cloudflare Access. From there you add bags, review them, and use the map.
+- **Public** `https://coffee.example.com/` shows the feed, coffees, roasters and stats. Prices, private notes and GPS points are left out.
+- **Editing** at `https://coffee.example.com/admin` sits behind Cloudflare Access. From there you add bags, review them, and use the map.
 
 ## How it's organized
 | | What it is | Example |
@@ -17,12 +17,12 @@ Brewing the same bag with the same method again means **editing** that review: c
 
 Buying the same coffee again (**＋ Bought it again** on the coffee's page) adds a new bag to it. The coffee page then compares methods across every bag.
 
-## Install / upgrade (CT 210)
-Build the one-file installer from this repo, then run it in the container:
+## Install / upgrade
+Build the one-file installer from this repo, then run it in the app host's Alpine container (`<CT_ID>` is its Proxmox ID):
 ```sh
 sh installer/build.sh                 # -> dist/setup-roasted.sh
-pct push 210 dist/setup-roasted.sh /root/setup-roasted.sh
-pct exec 210 -- sh /root/setup-roasted.sh
+pct push <CT_ID> dist/setup-roasted.sh /root/setup-roasted.sh
+pct exec <CT_ID> -- sh /root/setup-roasted.sh
 ```
 The script is safe to run again. It replaces the app in `/opt/roasted` but keeps `/var/lib/roasted` (the database and photos) and `/etc/conf.d/roasted`. The service is `roasted` (`rc-service roasted restart`), logging to `/var/log/roasted.log`. `sh setup-roasted.sh --uninstall` removes the app and service and keeps the data.
 
@@ -60,9 +60,9 @@ wget -qO- http://127.0.0.1:8768/healthz
 The CI `release` job (`deploy/rehearse.sh`) runs all of this with the real deployer in an `alpine:3.24` container: the installer, the adoption, a deploy of a second commit, a deploy of a commit that cannot start (which must end with the previous release running again), the cleanup, and the installer once more.
 
 ## Cloudflare (same setup as Cookbooks)
-1. **Tunnel → Public hostname**: `coffee.nickandrade.com` → `http://<CT 210 IP>:8768`, on the same tunnel as the other apps.
+1. **Tunnel → Public hostname**: `coffee.example.com` → `http://<container IP>:8768`, on the same tunnel as the other apps.
 2. **Access → Applications → Add → Self-hosted**:
-   - Domain `coffee.nickandrade.com`, **path `admin`**.
+   - Domain `coffee.example.com`, **path `admin`**.
    - Policy: your email, using One-time PIN.
    - Copy the **AUD tag**.
 3. Set `CF_AUD` (and `CF_TEAM_DOMAIN` if it wasn't copied) in `/etc/conf.d/roasted`, then run `rc-service roasted restart`.
@@ -83,7 +83,7 @@ A link such as `#/coffees?origin=Ethiopia` (also `process`, `method`, and `q`) o
 ## Adding a bag (on the phone)
 1. **＋ Bag → Take photo** for each side of the bag (front, then back), or **Choose photos** to pick several from the gallery. They're separate buttons because Android hides the camera when a picker allows several files.
 2. **Read the label** sends the photos to Claude. It fills in the roaster, coffee name, origin, region, producer, varietal, process, roast level, the tasting notes on the bag, the roast date and the size. It also matches roasters and coffees you already have, so "SIGHTGLASS" becomes your existing *Sightglass Coffee*. Check anything it flags as uncertain, especially roast dates like 03/04.
-3. **Use my location** fills in the GPS point, then looks up the shop, city and country on OpenStreetMap. If you've bought within ~300 m of here before, it reuses that shop name. Location needs HTTPS, so use coffee.nickandrade.com rather than the LAN IP.
+3. **Use my location** fills in the GPS point, then looks up the shop, city and country on OpenStreetMap. If you've bought within ~300 m of here before, it reuses that shop name. Location needs HTTPS, so use the public hostname rather than the LAN IP.
 4. Add the trip name (e.g. *Portland, Oct 2026*) so the trip's coffees can be browsed together, plus the price. Then **Save bag**.
 
 Without GPS, the city you type is looked up when you save (OpenStreetMap Nominatim, then Photon, which tolerates small typos), so the bag still lands on the map. A bag whose city can't be found, or that was **Bought online**, shows at the roaster's city instead (a hollow marker), and its page says so. Places that were never looked up, e.g. while a lookup service was down, are retried a few at a time when the map opens.
@@ -133,7 +133,7 @@ Label reading can create near-duplicates such as "Heart Roasters" and "Heart Cof
 Both fill in blanks on the one you keep.
 
 ## MCP (use the log from Claude)
-- `https://coffee.nickandrade.com/mcp` is public and read-only: `search_coffees`, `get_coffee`, `recent_reviews`, `list_roasters` and `coffee_stats`.
+- `https://coffee.example.com/mcp` is public and read-only: `search_coffees`, `get_coffee`, `recent_reviews`, `list_roasters` and `coffee_stats`.
 - With the header `Authorization: Bearer <MCP_TOKEN>` it adds:
   - `on_the_shelf`
   - spend and grind stats
