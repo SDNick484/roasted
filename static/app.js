@@ -3,7 +3,6 @@ const ADMIN = location.pathname.startsWith("/admin");
 const API = ADMIN ? "/admin/api" : "/api";
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const view = $("#view");
 const S = { facets: null, features: null, q: "", origin: "", process: "", method: "", sort: "recent", rsort: "name", editor: ADMIN };
 
@@ -19,15 +18,25 @@ async function api(path, opts = {}) {
   }
   return data;
 }
-function toast(msg) {
-  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
-  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 3400);
+// toast(msg) shows a message. toast(msg, "Undo", fn) adds a button that runs fn, and stays up longer.
+function toast(msg, action, onAction) {
+  const t = $("#toast");
+  t.innerHTML = `<span>${esc(msg)}</span>${action ? `<button type="button">${esc(action)}</button>` : ""}`;
+  t.classList.toggle("act", !!action);
+  t.classList.add("show");
+  const hide = () => { t.classList.remove("show", "act"); $("button", t)?.remove(); };
+  const expire = () => { if (t.contains(document.activeElement)) toast._t = setTimeout(expire, 2000); else hide(); };
+  if (action) $("button", t).onclick = () => { hide(); onAction(); };
+  clearTimeout(toast._t); toast._t = setTimeout(expire, action ? 7000 : 3400);
 }
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 const todayISO = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
 const fmtDay = (d) => { if (!d) return ""; const t = new Date(d.slice(0, 10) + "T12:00:00"); return isNaN(t) ? d : t.toLocaleDateString(undefined, { month: "short", day: "numeric", year: t.getFullYear() === new Date().getFullYear() ? undefined : "numeric" }); };
+/* test:begin util */
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const n1 = (x) => (x == null ? "" : (+x % 1 ? (+x).toFixed(1) : String(Math.round(+x))));
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : "");
+/* test:end util */
 const grams = (g) => { if (!g) return ""; const oz = g / 28.3495; return Math.abs(oz - Math.round(oz)) < 0.15 ? `${Math.round(oz)} oz` : `${Math.round(g)} g`; };
 const money = (p, c) => p == null ? "" : new Intl.NumberFormat(undefined, { style: "currency", currency: c || "USD", maximumFractionDigits: p % 1 ? 2 : 0 }).format(p);
 const place = (b) => [b.shop, b.city, b.country && b.country !== "United States" ? b.country : null].filter(Boolean).join(", ");
@@ -54,6 +63,13 @@ const ICONS = {
   off: '<circle cx="12" cy="12" r="7.5"/>',
   x: '<path d="M7 7l10 10M17 7L7 17"/>',
   star: '<path d="M12 4l2.4 5 5.4.6-4 3.7 1.1 5.3L12 16l-4.9 2.6 1.1-5.3-4-3.7 5.4-.6z"/>',
+  feed: '<path d="M5 6h14M5 12h14M5 18h9"/>',
+  bag: '<path d="M7 3h10l1.5 18h-13zM6.6 7.5h10.8M9.5 12h5v5h-5z"/>',
+  shop: '<path d="M4 10v10h16V10M3 10l2-6h14l2 6zM10 20v-5h4v5"/>',
+  stats: '<path d="M5 20v-7M12 20V4M19 20v-11"/>',
+  more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>',
+  signin: '<path d="M14 4h5v16h-5M4 12h11M11 8l4 4-4 4"/>',
+  back: '<path d="M14.5 6l-6 6 6 6"/>',
 };
 const icon = (n, cls = "") => `<svg class="ico ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`;
 const BEAN = icon("cup", "lg");
@@ -61,17 +77,83 @@ const BEAN = icon("cup", "lg");
 async function facets(force) { if (!S.facets || force) S.facets = await api("facets"); return S.facets; }
 async function features() { if (!ADMIN) return {}; if (!S.features) S.features = await api("features"); return S.features; }
 
+/* ---------- shared page pieces ---------- */
+// backLink("#/coffees", "Coffees")
+const backLink = (href, label) => `<a class="back" href="${esc(href)}">${icon("back")}${esc(label)}</a>`;
+// pageHead("Coffees", "12 bags"); `extra` is trusted HTML placed after the text.
+const pageHead = (title, sub = "", extra = "") => `<div class="page-head"><h1>${esc(title)}</h1>${sub ? `<span class="muted">${esc(sub)}</span>` : ""}${extra}</div>`;
+// statusPill(bag.status): "open", "sealed", or "finished"
+const statusPill = (status) => `<span class="pill ${esc(status)}">${esc(cap(status))}</span>`;
+
+/* test:begin scale */
+/* ---------- shared rating scale: one 0 to 10 axis ----------
+   A "mark" is any object with { method, rating }, so reviews work as they are. rating null or missing means not rated.
+     scaleLanes(marks, width = 226) -> [{ ...mark, rated, lane, flip }], best first, unrated last. Pure.
+     scaleGrid()                    -> gridlines, to go inside a .sc element
+     scaleAxis()                    -> the numbered 0 to 10 axis, its own .sc element
+     scaleMarks(marks, opts)        -> the labelled marks in stacked lanes (hidden from screen readers)
+     scaleText(marks)               -> the text equivalent, e.g. "V60 9 out of 10, Drip not rated"
+     scale(marks, opts)             -> a whole plot: .sc with gridlines, text equivalent, and marks
+   opts: { width, focus, label }. width is the narrowest plot width in px the scale will be drawn at (it only decides
+   lane stacking), focus is a method name that dims the others, label starts the screen reader text (default "Brews").
+   Set --row on an ancestor when the plot is not on a card, so labels can mask the gridlines.
+   Example: scaleAxis() + scale([{ method: "V60", rating: 9 }, { method: "Drip", rating: null }]) */
+const isRated = (m) => m.rating !== null && m.rating !== undefined;
+function scaleLanes(marks, width = 226) {
+  const lanes = [];
+  return [...marks].sort((a, b) => (isRated(b) ? b.rating : -1) - (isRated(a) ? a.rating : -1)).map((m) => {
+    const rated = isRated(m);
+    const w = Math.min(String(m.method).length, 16) * 7.2 + 12;  // label width, ellipsized in CSS past 16 characters
+    const x = rated ? (m.rating / 10) * width : -24;             // unrated marks park left of zero
+    const flip = !rated || x + 18 < w;                           // label goes right of the mark when the left is short
+    const from = flip ? x - 20 : x - 18 - w;
+    const to = flip ? x + 20 + w + (rated ? 0 : 62) : x + 20;    // 62: room for ", not rated"
+    let lane = 0;
+    while ((lanes[lane] || []).some(([p, q]) => from < q + 4 && to > p - 4)) lane++;
+    (lanes[lane] = lanes[lane] || []).push([from, to]);
+    return { ...m, rated, lane, flip };
+  });
+}
+const scaleGrid = () => [0, 2, 4, 6, 8, 10].map((v) => `<i class="${v ? "" : "z"}" style="--v:${v}" aria-hidden="true"></i>`).join("");
+const scaleAxis = () => `<div class="sc axis" aria-hidden="true">${[0, 2, 4, 6, 8, 10].map((v) => `<u style="--v:${v}">${v}</u>`).join("")}</div>`;
+function scaleMarks(marks, { width, focus } = {}) {
+  const placed = scaleLanes(marks, width);
+  const out = placed.map((m) => {
+    const cls = ["mk", m.rated ? (m.rating >= 9 ? "gold" : "") : "none", m.flip ? "rt" : "",
+      focus && focus.toLowerCase() !== String(m.method).toLowerCase() ? "dim" : ""].filter(Boolean).join(" ");
+    return `<span class="${cls}" style="--v:${m.rated ? +m.rating : 0};--l:${m.lane}"><b>${m.rated ? n1(m.rating) : "–"}</b><span><em>${esc(m.method)}</em>${m.rated ? "" : ", not rated"}</span></span>`;
+  }).join("");
+  return `<div class="lanes" style="--n:${Math.max(1, ...placed.map((m) => m.lane + 1))}" aria-hidden="true">${out}</div>`;
+}
+const scaleText = (marks) => marks.map((m) => `${m.method} ${isRated(m) ? `${n1(m.rating)} out of 10` : "not rated"}`).join(", ");
+const scale = (marks, opts = {}) => `<div class="sc">${scaleGrid()}<span class="sr">${esc(opts.label || "Brews")}: ${esc(scaleText(marks) || "none yet")}</span>${scaleMarks(marks, opts)}</div>`;
+/* test:end scale */
+
 /* ---------- nav / router ---------- */
-function renderNav(path) {
-  const items = ADMIN
-    ? [["#/", "Feed"], ["#/coffees", "Coffees"], ["#/roasters", "Roasters"], ["#/map", "Map"], ["#/stats", "Stats"], ["#/more", "More"], ["#/brew", "＋ Brew", "add"], ["#/add", "＋ Bag", "add"]]
-    : [["#/", "Feed"], ["#/coffees", "Coffees"], ["#/roasters", "Roasters"], ["#/stats", "Stats"], ["/admin#/", S.editor ? "Edit" : "Sign in"]];
+/* test:begin nav */
+// The destinations and the add actions for a route path such as "bag/3/review". Pure.
+function navModel(path, { admin, editor } = {}) {
+  const items = admin
+    ? [["#/", "Feed", "feed"], ["#/coffees", "Coffees", "bag"], ["#/roasters", "Roasters", "shop"], ["#/map", "Map", "pin"], ["#/stats", "Stats", "stats"], ["#/more", "More", "more"]]
+    : [["#/", "Feed", "feed"], ["#/coffees", "Coffees", "bag"], ["#/roasters", "Roasters", "shop"], ["#/stats", "Stats", "stats"], ["/admin#/", editor ? "Edit" : "Sign in", "signin"]];
+  const adds = admin ? [["#/brew", "＋ Brew", "add"], ["#/add", "＋ Bag", "add"]] : [];
   const sect = path.split("/")[0];
+  const reviewing = admin && /^bag\/\d+\/review$/.test(path);
+  const dest = sect === "bag" || sect === "coffee" ? "coffees" : sect === "roaster" ? "roasters" : sect;  // nested routes
   const on = (h) => h === "#/brew"
-    ? (sect === "brew" || /^bag\/\d+\/review$/.test(path))
-    : (h === "#/" ? sect === "" : h.startsWith("#/") && (sect === h.slice(2) || sect + "s" === h.slice(2)));
-  $("#nav").innerHTML = items.map(([h, t, c]) => `<a href="${h}" class="${c || ""} ${on(h) ? "on" : ""}">${t}</a>`).join("");
-  $("#fab").classList.toggle("hidden", !ADMIN || sect === "add" || sect === "brew" || /review|edit/.test(path));
+    ? (sect === "brew" || reviewing)
+    : (!reviewing && h.startsWith("#/") && dest === h.slice(2));
+  return {
+    items: items.map(([href, label, ico]) => ({ href, label, icon: ico, current: on(href) })),
+    adds: adds.map(([href, label]) => ({ href, label, current: on(href) })),
+  };
+}
+/* test:end nav */
+function renderNav(path) {
+  const { items, adds } = navModel(path, { admin: ADMIN, editor: S.editor });
+  const cur = (x) => (x.current ? ' aria-current="page"' : "");
+  $("#nav").innerHTML = items.map((x) => `<a href="${x.href}"${cur(x)}>${icon(x.icon)}<span>${x.label}</span></a>`).join("");
+  $("#adds").innerHTML = adds.map((x) => `<a class="btn" href="${x.href}"${cur(x)}>${x.label}</a>`).join("");
 }
 async function route() {
   const hash = location.hash.replace(/^#\/?/, "");
@@ -886,9 +968,9 @@ function loadLeaflet() {
   });
 }
 async function mapView() {
-  view.innerHTML = `<div class="spread" style="margin-top:16px"><h2>Coffee map</h2><span class="muted small" id="mcount">Finding places…</span></div>
+  view.innerHTML = `<div class="mapview"><div class="spread"><h2>Coffee map</h2><span class="muted small" id="mcount">Finding places…</span></div>
     <div class="map-legend small"><span><i class="dot bought"></i> Where I bought the bag</span><span><i class="dot roaster"></i> Roaster's city (bought online, or the shop couldn't be found)</span></div>
-    <div id="map"></div>`;
+    <div id="map"></div></div>`;
   const [d] = await Promise.all([api("map"), loadLeaflet()]);
   const nb = d.points.filter((p) => p.kind === "bought").length, nr = d.points.length - nb;
   $("#mcount").textContent = [`${d.points.length} bag${d.points.length === 1 ? "" : "s"} on the map`, nr ? `${nr} at the roaster's city` : "",
