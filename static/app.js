@@ -36,6 +36,8 @@ const fmtDay = (d) => { if (!d) return ""; const t = new Date(d.slice(0, 10) + "
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const n1 = (x) => (x == null ? "" : (+x % 1 ? (+x).toFixed(1) : String(Math.round(+x))));
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : "");
+// A link target that came from data. Only http and https are followed; anything else gives "" and is shown as plain text.
+const webHref = (u) => (/^https?:\/\//i.test(String(u ?? "")) ? String(u) : "");
 /* test:end util */
 const grams = (g) => { if (!g) return ""; const oz = g / 28.3495; return Math.abs(oz - Math.round(oz)) < 0.15 ? `${Math.round(oz)} oz` : `${Math.round(g)} g`; };
 const money = (p, c) => p == null ? "" : new Intl.NumberFormat(undefined, { style: "currency", currency: c || "USD", maximumFractionDigits: p % 1 ? 2 : 0 }).format(p);
@@ -186,6 +188,7 @@ async function route() {
 window.addEventListener("hashchange", route);
 
 /* ---------- feed ---------- */
+/* test:begin feed */
 function checkIn(v) {
   const flav = (v.flavor_list || []).slice(0, 5).map((f) => `<span class="chip">${esc(f)}</span>`).join(" ");
   const recipe = [v.grind ? `grind ${esc(v.grind)}` : "", v.dose_g && v.water_g ? `${n1(v.dose_g)}:${n1(v.water_g)} g` : ""].filter(Boolean).join(" · ");
@@ -194,7 +197,7 @@ function checkIn(v) {
     <div><div class="t">${esc(v.coffee_name)}</div>
       <div class="r">${esc(v.roaster_name)}${v.origin ? " · " + esc(v.origin) : ""}${v.process ? " · " + esc(v.process) : ""}</div>
       <div class="m"><span class="method">${esc(v.method)}</span>${recipe ? ` <span class="muted">· ${recipe}</span>` : ""}
-        <span class="muted"> · ${fmtDay(v.brewed_on)}${v.days_off_roast != null ? ` · ${v.days_off_roast}d off roast` : ""}</span></div>
+        <span class="muted"> · ${esc(fmtDay(v.brewed_on))}${v.days_off_roast != null ? ` · ${v.days_off_roast}d off roast` : ""}</span></div>
       ${v.notes ? `<div class="n">${esc(v.notes)}</div>` : ""}
       ${flav ? `<div class="chips" style="margin-top:6px">${flav}</div>` : ""}
     </div>${rate(v.rating)}</a>`;
@@ -204,9 +207,10 @@ function shelfCard(b) {
   return `<a class="shelf-card" href="#/bag/${b.id}">
     ${b.photos && b.photos[0] ? img(b.photos[0].file) : `<span class="ph">${BEAN}</span>`}
     <div class="b"><div class="t">${esc(b.coffee_name)}</div><div class="small muted">${esc(b.roaster_name)}</div>
-      ${b.roast_age_today != null && b.roast_age_today <= 60 ? ageText(b.roast_age_today) : b.roast_date ? `<span class="age">roasted ${fmtDay(b.roast_date)}</span>` : `<span class="age">${b.status === "sealed" ? "sealed" : "open"}</span>`}
+      ${b.roast_age_today != null && b.roast_age_today <= 60 ? ageText(b.roast_age_today) : b.roast_date ? `<span class="age">roasted ${esc(fmtDay(b.roast_date))}</span>` : `<span class="age">${b.status === "sealed" ? "sealed" : "open"}</span>`}
       <div class="small muted">${done.length ? "Reviewed: " + done.map(esc).join(", ") : b.status === "sealed" ? "Not opened yet" : "No review yet"}</div></div></a>`;
 }
+/* test:end feed */
 async function feedView() {
   const f = await facets();
   view.innerHTML = `${ADMIN ? `<div id="shelf"></div>` : ""}
@@ -434,7 +438,7 @@ async function coffeeView(id) {
     <div class="section-h"><h2>Bags</h2><span class="muted small">${c.bags.length}</span></div>
     ${c.bags.map((b) => `<div class="bag"><a class="bh" href="#/bag/${b.id}">
         ${b.photos && b.photos[0] ? img(b.photos[0].file) : `<span class="ph">${BEAN}</span>`}
-        <div><div><strong>${fmtDay(b.purchased_on) || "Undated"}</strong>${place(b) ? " · " + esc(place(b)) : ""}</div>
+        <div><div><strong>${esc(fmtDay(b.purchased_on) || "Undated")}</strong>${place(b) ? " · " + esc(place(b)) : ""}</div>
         <div class="small muted">${[b.trip, b.roast_date ? "roasted " + fmtDay(b.roast_date) : "", grams(b.weight_g), ADMIN ? money(b.price, b.currency) : ""].filter(Boolean).map(esc).join(" · ")}</div></div></a>
         ${b.reviews.length ? `<div class="mini-reviews">${b.reviews.map((r) => `<span class="chip">${esc(r.method)} ${rate(r.rating, "sm")}</span>`).join("")}</div>` : ""}</div>`).join("")}
     <footer class="foot"></footer>`;
@@ -1093,7 +1097,7 @@ function bagFields(b = {}, f) {
     <div id="where" ${b.online ? 'class="hidden"' : ""}>
       ${fld("Shop / café", "shop", b.shop, `placeholder="Where you bought it"`)}
       <div class="f3" style="margin-top:10px">${fld("City", "city", b.city)}${fld("State / region", "region", b.region)}${fld("Country", "country", b.country)}</div>
-      <input type="hidden" name="lat" value="${b.lat ?? ""}"><input type="hidden" name="lng" value="${b.lng ?? ""}">
+      <input type="hidden" name="lat" value="${esc(b.lat ?? "")}"><input type="hidden" name="lng" value="${esc(b.lng ?? "")}">
     </div>
     ${fld("Trip", "trip", b.trip, `list="trips" placeholder="e.g. Portland, Oct 2026 (leave blank if local)"`)}
     <div class="f3 tight">${fld("Size", "weight", b.weight_g ? grams(b.weight_g) : "", `placeholder="12 oz / 250 g"`)}${fld("Price", "price", b.price, `inputmode="decimal"`)}${fld("Currency", "currency", b.currency || f.default_currency, `maxlength="3" style="text-transform:uppercase"`)}</div>
@@ -1325,10 +1329,11 @@ async function roastersView() {
 async function roasterView(id) {
   const r = await api("roasters/" + id);
   const loc = [r.city, r.region, r.country].filter(Boolean).join(", ");
+  const site = webHref(r.website), siteText = esc(String(r.website || "").replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, ""));
   view.innerHTML = `
     <div class="page-h"><a class="crumb" href="#/roasters">← Roasters</a>
       <div class="spread"><h1>${esc(r.name)}</h1>${ADMIN ? `<a class="btn" href="#/roaster/${id}/edit">Edit</a>` : ""}</div>
-      <div class="muted">${esc(loc)}${r.website ? ` · <a href="${esc(r.website)}" target="_blank" rel="noopener">${esc(r.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, ""))}</a>` : ""}</div>
+      <div class="muted">${esc(loc)}${r.website ? ` · ${site ? `<a href="${esc(site)}" target="_blank" rel="noopener">${siteText}</a>` : siteText}` : ""}</div>
       ${r.notes ? `<p>${esc(r.notes)}</p>` : ""}</div>
     ${r.places.length ? `<div class="chips" style="margin-bottom:6px">${r.places.map((p) => `<span class="chip">${esc([p.shop, p.city].filter(Boolean).join(", ") || "somewhere")}${p.n > 1 ? " ×" + p.n : ""}</span>`).join("")}</div>` : ""}
     <div class="section-h"><h2>Coffees</h2><span class="muted small">${r.coffees.length}</span></div>
@@ -1393,7 +1398,7 @@ async function mapView() {
       : `Roaster in ${p.roaster_city}` + (p.online ? " (bought online)" : p.city ? ` (bought in ${p.city}; not found on the map)` : "");
     L.circleMarker([p.lat, p.lng], style).addTo(map)
       .bindPopup(`${p.photo ? `<img src="/photos/${esc(p.photo)}" alt="">` : ""}<strong><a href="#/bag/${p.id}">${esc(p.coffee_name)}</a></strong><br>
-        ${esc(p.roaster_name)}<br><span style="opacity:.75">${[esc(where), fmtDay(p.purchased_on), p.best != null ? `best ${n1(p.best)}/10` : ""].filter(Boolean).join(" · ")}</span>`);
+        ${esc(p.roaster_name)}<br><span style="opacity:.75">${[esc(where), esc(fmtDay(p.purchased_on)), p.best != null ? `best ${n1(p.best)}/10` : ""].filter(Boolean).join(" · ")}</span>`);
   }
   if (pts.length) map.fitBounds(pts, { padding: [30, 30], maxZoom: 11 }); else map.setView([37.98, -122.03], 4);
 }
@@ -1427,7 +1432,7 @@ async function statsView() {
         <table class="table"><thead><tr><th>Method</th><th>Grind</th><th class="num">Avg</th><th class="num">n</th></tr></thead><tbody>
         ${(s.grind || []).map((g) => `<tr><td>${esc(g.method)}</td><td>${esc(g.grind)}${g.grinder && g.grinder !== S.features?.default_grinder ? ` <span class="muted small">${esc(g.grinder)}</span>` : ""}</td><td class="num">${n1(g.avg)}</td><td class="num">${g.n}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">No grind settings logged yet.</td></tr>`}
         </tbody></table>
-        ${(s.spend || []).length ? `<div class="section-h"><h2>Spend</h2></div><table class="table"><tbody>${s.spend.map((x) => `<tr><td>${esc(x.currency)}</td><td class="num">${money(x.total, x.currency)}</td><td class="num">${x.bags} bag${x.bags === 1 ? "" : "s"}</td><td class="num">${x.per_lb ? money(x.per_lb, x.currency) + "/lb" : ""}</td></tr>`).join("")}</tbody></table>` : ""}</div>` : ""}
+        ${(s.spend || []).length ? `<div class="section-h"><h2>Spend</h2></div><table class="table"><tbody>${s.spend.map((x) => `<tr><td>${esc(x.currency)}</td><td class="num">${esc(money(x.total, x.currency))}</td><td class="num">${x.bags} bag${x.bags === 1 ? "" : "s"}</td><td class="num">${x.per_lb ? esc(money(x.per_lb, x.currency)) + "/lb" : ""}</td></tr>`).join("")}</tbody></table>` : ""}</div>` : ""}
     </div>
     ${s.flavors.length ? `<div class="section-h"><h2>Tasting notes I keep writing</h2></div><div class="chips">${s.flavors.map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>` : ""}
     <footer class="foot"></footer>`;
